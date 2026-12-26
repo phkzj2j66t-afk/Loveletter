@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createGame, play, declare, resolve, viewFor, fullDeck, validTargets, type Game } from '../shared/rules.ts';
+import { createGame, play, declare, choose, respond, viewFor, fullDeck, validTargets, type Game } from '../shared/rules.ts';
 import type { Card } from '../shared/cards.ts';
 
 const seats = [{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }];
@@ -152,16 +152,28 @@ test('出したカードと結果は両者に同じ内容で公開される', ()
   assert.equal(va?.card, 2);
   assert.ok(!va!.lines.join().includes('姫'), '道化で見た手札は公開しない');
 });
-test('2段階：カードを公開してから、対象と宣言を決める', () => {
+test('段階式：公開 → 指名 → 相手の応答で解決する', () => {
   const g = setup(1, 4, 2);
   const early = { card: 1 as const, targetId: 'b', guess: 4 as const, version: g.version };
-  assert.equal(resolve(g, 'a', early).ok, false);
+  assert.equal(choose(g, 'a', early).ok, false);
   assert.equal(declare(g, 'b', { card: 4, version: g.version }).ok, false);
   assert.ok(declare(g, 'a', { card: 1, version: g.version }).ok);
   assert.deepEqual(viewFor(g, 'b').pending, { actorId: 'a', card: 1 });
   assert.equal(declare(g, 'a', { card: 2, version: g.version }).ok, false); // 変更できない
-  assert.equal(resolve(g, 'a', { card: 2, targetId: 'b', version: g.version }).ok, false);
-  assert.ok(resolve(g, 'a', { ...early, version: g.version }).ok);
+  assert.ok(choose(g, 'a', { ...early, version: g.version }).ok);
+  assert.equal(g.players[B]!.alive, true); // 応答までは解決しない
+  assert.equal(choose(g, 'a', { ...early, guess: 5, version: g.version }).ok, false); // 宣言は変更できない
+  assert.equal(respond(g, 'a', g.version).ok, false); // 指名された側だけが応答できる
+  assert.equal(respond(g, 'b', g.version - 1).ok, false);
+  assert.ok(respond(g, 'b', g.version).ok);
+  assert.equal(g.players[B]!.alive, false);
   assert.equal(g.pending, null);
   assert.equal(g.last?.guess, 4);
+});
+test('指名する相手がいないカードは、応答を待たずに解決する', () => {
+  const g = setup(4, 1, 2);
+  declare(g, 'a', { card: 4, version: g.version });
+  assert.ok(choose(g, 'a', { card: 4, version: g.version }).ok);
+  assert.equal(g.pending, null);
+  assert.equal(g.turn, B);
 });

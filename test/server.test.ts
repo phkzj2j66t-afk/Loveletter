@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import type { AddressInfo } from 'node:net';
 import { createApp } from '../server.ts';
 
-async function boot(graceMs: number) {
-  const server = createApp({ graceMs });
+async function boot(graceMs: number, responseMs?: number) {
+  const server = createApp({ graceMs, responseMs });
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const post = async (path: string, body: object) => {
@@ -72,4 +72,32 @@ test('公開対象外のファイルは返さない', async () => {
   }
   assert.equal((await fetch(s.base + '/public/client.ts')).status, 200);
   s.stop();
+});
+test('指名された側が応答しなければ、時間切れで自動的に進む', async () => {
+  const s = await boot(5000, 300);
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const a = (await s.post('create', { name: 'A' })).data;
+    const sa = await s.listen(a.playerId);
+    const b = (await s.post('join', { code: a.code, name: 'B' })).data;
+    const sb = await s.listen(b.playerId);
+    await s.post('start', { playerId: a.playerId });
+    await wait(50);
+    const views = [sa, sb].map((x) => x.got.filter((m) => m.event === 'game:view').at(-1)!.data);
+    const [actor, other] = views[0].turnPlayerId === a.playerId ? [a, b] : [b, a];
+    const v = actor === a ? views[0] : views[1];
+    const card = v.yourHand.find((c: number) => [1, 2, 3, 6].includes(c));
+    if (v.result || card === undefined) continue;
+    await s.post('declare', { playerId: actor.playerId, card, version: v.version });
+    await s.post('play', { playerId: actor.playerId, card, targetId: other.playerId, guess: 2, version: v.version + 1 });
+    await wait(50);
+    const latest = () => sa.got.filter((m) => m.event === 'game:view').at(-1)!.data;
+    assert.equal(latest().pending.targetId, other.playerId);
+    assert.ok(latest().responseRemainingMs > 0);
+    await wait(500);
+    assert.equal(latest().pending, null);
+    assert.equal(latest().last.card, card);
+    s.stop();
+    return;
+  }
+  assert.fail('指名できる配札になりませんでした');
 });

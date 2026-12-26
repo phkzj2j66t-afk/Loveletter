@@ -4,11 +4,14 @@ import { stripTypeScriptTypes } from 'node:module';
 import { networkInterfaces } from 'node:os';
 import { randomInt, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { createGame, declare, resolve, viewFor, type Game } from './shared/rules.ts';
+import { createGame, declare, choose, respond, viewFor, type Game, type PlayResult } from './shared/rules.ts';
 
 const MAX_PLAYERS = 2; // 第2周期で4人に拡張
 type Member = { id: string; name: string; stream: ServerResponse | null; timer: NodeJS.Timeout | null };
-type Room = { code: string; members: Member[]; game: Game | null };
+type Room = {
+  code: string; members: Member[]; game: Game | null;
+  response: { timer: NodeJS.Timeout; deadline: number; version: number } | null;
+};
 
 const FILES: Record<string, [string, string]> = {
   '/': ['public/index.html', 'text/html'],
@@ -18,7 +21,8 @@ const FILES: Record<string, [string, string]> = {
   '/shared/cards.ts': ['shared/cards.ts', 'text/javascript'],
 };
 
-export function createApp(opts: { graceMs?: number } = {}) {
+export function createApp(opts: { graceMs?: number; responseMs?: number } = {}) {
+  const responseMs = opts.responseMs ?? 10_000; // 指名された側の持ち時間
   const graceMs = opts.graceMs ?? 10_000;
   const rooms = new Map<string, Room>();
   const sessions = new Map<string, Room>();
@@ -32,10 +36,45 @@ export function createApp(opts: { graceMs?: number } = {}) {
       players: room.members.map(({ id, name }) => ({ id, name })),
     });
 
+  const view = (room: Room, m: Member) => ({
+    ...viewFor(room.game!, m.id),
+    responseRemainingMs: room.response ? Math.max(0, room.response.deadline - Date.now()) : null,
+  });
+
+  function stopResponse(room: Room) {
+    if (room.response) clearTimeout(room.response.timer);
+    room.response = null;
+  }
+
+  /** 指名された側の応答待ちに合わせてタイマーを開始・停止する */
+  function syncResponse(room: Room) {
+    const game = room.game;
+    if (!game?.pending?.targetId) return stopResponse(room);
+    if (room.response?.version === game.version) return;
+    stopResponse(room);
+    const { version } = game;
+    const timer = setTimeout(() => {
+      room.response = null;
+      if (room.game !== game || game.version !== version) return;
+      deliver(room, respond(game, game.pending!.targetId!, version));
+      broadcast(room);
+    }, responseMs);
+    room.response = { timer, version, deadline: Date.now() + responseMs };
+  }
+
+  function deliver(room: Room, result: PlayResult) {
+    if (!result.ok) return;
+    for (const r of result.reveals) {
+      const to = room.members.find((m) => m.id === r.to);
+      if (to) send(to, 'game:reveal', { ownerId: r.ownerId, card: r.card });
+    }
+  }
+
   function broadcast(room: Room) {
+    syncResponse(room);
     for (const m of room.members) {
       sendRoom(room, m);
-      if (room.game) send(m, 'game:view', viewFor(room.game, m.id));
+      if (room.game) send(m, 'game:view', view(room, m));
     }
   }
 
@@ -47,6 +86,7 @@ export function createApp(opts: { graceMs?: number } = {}) {
     m.stream?.end();
     if (!room.game && !isHost) return broadcast(room);
     // 対戦中の退出、または作成者の退出は部屋を終了する
+    stopResponse(room);
     rooms.delete(room.code);
     for (const other of room.members) {
       sessions.delete(other.id);
@@ -80,7 +120,7 @@ export function createApp(opts: { graceMs?: number } = {}) {
       let code: string;
       do code = String(randomInt(10000)).padStart(4, '0');
       while (rooms.has(code));
-      const room: Room = { code, members: [], game: null };
+      const room: Room = { code, members: [], game: null, response: null };
       rooms.set(code, room);
       return ok(addMember(room, name));
     }
@@ -113,14 +153,16 @@ export function createApp(opts: { graceMs?: number } = {}) {
       if (!result.ok) return ng(result.error);
     } else if (path === '/api/play') {
       if (!room.game) return ng('開始していません');
-      const result = resolve(room.game, me.id, {
+      const result = choose(room.game, me.id, {
         card: body.card, targetId: body.targetId, guess: body.guess, version: body.version,
       });
       if (!result.ok) return ng(result.error);
-      for (const r of result.reveals) {
-        const to = room.members.find((m) => m.id === r.to);
-        if (to) send(to, 'game:reveal', { ownerId: r.ownerId, card: r.card });
-      }
+      deliver(room, result);
+    } else if (path === '/api/respond') {
+      if (!room.game) return ng('開始していません');
+      const result = respond(room.game, me.id, body.version);
+      if (!result.ok) return ng(result.error);
+      deliver(room, result);
     } else if (path === '/api/rematch') {
       if (!room.game?.result) return ng('ラウンドは終了していません');
       room.game = null;
@@ -142,7 +184,7 @@ export function createApp(opts: { graceMs?: number } = {}) {
     if (me.timer) clearTimeout(me.timer);
     me.timer = null;
     sendRoom(room, me);
-    if (room.game) send(me, 'game:view', viewFor(room.game, me.id));
+    if (room.game) send(me, 'game:view', view(room, me));
     req.on('close', () => {
       if (me.stream !== res) return;
       me.stream = null;

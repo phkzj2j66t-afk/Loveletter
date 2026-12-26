@@ -2,6 +2,7 @@ import { CARDS, type Card } from '../shared/cards.ts';
 import type { View } from '../shared/rules.ts';
 import { art } from './art.ts';
 
+type ClientView = View & { responseRemainingMs: number | null };
 type RoomState = { code: string; hostId: string; started: boolean; players: { id: string; name: string }[] };
 type Pick = { card: Card; targetId?: string; guess?: Card };
 
@@ -17,6 +18,7 @@ let seenPlay = 0; // 確認済みの結果
 let shownPlay = 0; // 発表を始めた結果
 let revealAt = 0; // 結果を明かす時刻
 let stageVersion = 0;
+let respondBy = 0; // 指名された側の持ち時間の終わり
 const SUSPENSE_MS = 2000;
 let busy = false;
 let noticeTimer = 0;
@@ -78,8 +80,9 @@ function connect(playerId: string) {
     }
     render();
   });
-  on('game:view', (data: View) => {
+  on('game:view', (data: ClientView) => {
     if (view?.version !== data.version) pick = null;
+    if (data.responseRemainingMs !== null) respondBy = Date.now() + data.responseRemainingMs;
     view = data;
     render();
   });
@@ -141,7 +144,7 @@ function table(v: View) {
   const mine = v.turnPlayerId === me && !v.result && !v.pending;
   return [
     h('div', { class: 'turn', id: 'turn' }, v.result ? '終了' : v.turnPlayerId === me ? 'あなたの手番です' : `${nameOf(v.turnPlayerId)}さんの手番です`),
-    v.pending && stage(v),
+    v.pending && !v.pending.targetId && stage(v),
     h('div', {}, `山札の残り ${v.deckCount}枚`),
     ...v.players.map((p) =>
       h('div', { class: 'panel' },
@@ -233,7 +236,34 @@ function revealSheet(r: { ownerId: string; card: Card }) {
   );
 }
 
-/** 第3段階：何を選んだかを全員に見せ、少し間を置いて結果を明かす */
+const RESPONSE_LABEL: Partial<Record<Card, string>> = {
+  1: '受けて立つ', 2: '手札を見せる', 3: '勝負する！', 5: '手札を捨てる', 6: '手札を交換する',
+};
+const secondsLeft = () => `残り ${Math.max(0, Math.ceil((respondBy - Date.now()) / 1000))}秒`;
+// 秒数の表示だけを更新する（画面全体は描き直さない）
+window.setInterval(() => {
+  const el = document.querySelector('#countdown');
+  if (el) el.textContent = secondsLeft();
+}, 250);
+
+/** 第3段階：指名と宣言を全員に見せ、指名された側の応答を待つ */
+function challengeSheet(v: View) {
+  const { actorId, card, targetId, guess } = v.pending!;
+  const targeted = targetId === me;
+  return sheet(
+    h('h2', { id: 'challenge' }, targeted ? `${nameOf(actorId)}さんがあなたを指名しました！` : `${nameOf(targetId!)}さんを指名しました`),
+    h('div', { class: 'big' }, picture(card)),
+    h('p', { class: 'choice' }, CARDS[card].name),
+    !!guess && h('p', { class: 'choice' }, `宣言：「${CARDS[guess].name}」`),
+    targeted && h('p', {}, `あなたの手札：${v.yourHand.map(label).join('、')}`),
+    h('p', { class: 'choice', id: 'countdown' }, secondsLeft()),
+    targeted
+      ? h('button', { class: 'primary', id: 'respond', onclick: () => { reveal = null; post('respond', { version: v.version }); } }, RESPONSE_LABEL[card]!)
+      : h('p', { class: 'waiting' }, `${nameOf(targetId!)}さんの応答を待っています…`),
+  );
+}
+
+/** 第4段階：少し間を置いて結果を明かす */
 function playedSheet(v: View) {
   const last = v.last!;
   if (shownPlay !== last.seq) {
@@ -284,7 +314,7 @@ function render() {
   if (!room) return void app.replaceChildren(...home());
   if (!view) return void app.replaceChildren(...lobby(room));
   const unseen = view.last && view.last.seq > seenPlay;
-  const overlay = unseen ? playedSheet(view) : reveal ? revealSheet(reveal) : view.result ? resultSheet(view) : pick && !view.pending ? commitSheet(view, pick.card) : null;
+  const overlay = view.pending?.targetId ? challengeSheet(view) : unseen ? playedSheet(view) : reveal ? revealSheet(reveal) : view.result ? resultSheet(view) : pick && !view.pending ? commitSheet(view, pick.card) : null;
   app.replaceChildren(...[...table(view), overlay].filter((x): x is HTMLElement => !!x));
   if (view.pending && !overlay && stageVersion !== view.version) {
     stageVersion = view.version;

@@ -7,7 +7,7 @@ export type Play = { seq: number; actorId: string; card: Card; targetId?: string
 export type Game = {
   last: Play | null;
   /** 出すと決めて公開したが、まだ効果を解決していないカード */
-  pending: { actorId: string; card: Card } | null;
+  pending: { actorId: string; card: Card; targetId?: string; guess?: Card } | null;
   players: Player[]; deck: Card[]; burned: Card | null; turn: number;
   version: number; log: string[]; result: Result | null;
 };
@@ -103,23 +103,33 @@ function advance(game: Game): void {
   startTurn(game);
 }
 
-export function play(game: Game, actorId: string, action: Action): PlayResult {
-  const fail = (error: string): PlayResult => ({ ok: false, error });
-  if (game.result) return fail('ラウンドは終了しています');
+/** 状態を変えずに操作の正しさだけを調べる。問題があれば理由を返す */
+function check(game: Game, actorId: string, action: Action): string | null {
+  if (game.result) return 'ラウンドは終了しています';
   const actor = game.players[game.turn]!;
-  if (actor.id !== actorId) return fail('あなたの手番ではありません');
-  if (action.version !== game.version) return fail('画面が古くなっています');
+  if (actor.id !== actorId) return 'あなたの手番ではありません';
+  if (action.version !== game.version) return '画面が古くなっています';
   const { card, targetId, guess } = action;
-  const index = actor.hand.indexOf(card);
-  if (index < 0) return fail('そのカードは手札にありません');
+  if (!actor.hand.includes(card)) return 'そのカードは手札にありません';
   const targets = validTargets(game, actorId, card);
   if (targets.length > 0 ? !targets.includes(targetId ?? '') : targetId !== undefined) {
-    return fail('対象が正しくありません');
+    return '対象が正しくありません';
   }
   const target = game.players.find((p) => p.id === targetId);
   if (card === 1 && target && !(Number.isInteger(guess) && guess! >= 2 && guess! <= 8)) {
-    return fail('2〜8のカードを宣言してください');
+    return '2〜8のカードを宣言してください';
   }
+  return null;
+}
+
+export function play(game: Game, actorId: string, action: Action): PlayResult {
+  const fail = (error: string): PlayResult => ({ ok: false, error });
+  const error = check(game, actorId, action);
+  if (error) return fail(error);
+  const actor = game.players[game.turn]!;
+  const { card, targetId, guess } = action;
+  const index = actor.hand.indexOf(card);
+  const target = game.players.find((p) => p.id === targetId);
 
   // ここから先は状態を変更する
   game.version++;
@@ -187,10 +197,26 @@ export function declare(game: Game, actorId: string, action: { card: Card; versi
   return { ok: true, reveals: [] };
 }
 
-/** 第2段階：公開したカードの対象と宣言を決めて解決する */
-export function resolve(game: Game, actorId: string, action: Action): PlayResult {
-  if (game.pending?.card !== action.card) return { ok: false, error: '先に出すカードを決めてください' };
-  return play(game, actorId, action);
+/** 第2段階：対象と宣言を決める。相手を指名した場合は、相手の応答を待つ */
+export function choose(game: Game, actorId: string, action: Action): PlayResult {
+  const fail = (error: string): PlayResult => ({ ok: false, error });
+  if (game.pending?.card !== action.card) return fail('先に出すカードを決めてください');
+  if (game.pending.targetId) return fail('対象は決定済みです');
+  const error = check(game, actorId, action);
+  if (error) return fail(error);
+  const { card, targetId, guess } = action;
+  if (!targetId || targetId === actorId) return play(game, actorId, action);
+  game.version++;
+  game.pending = { actorId, card, targetId, guess: card === 1 ? guess : undefined };
+  return { ok: true, reveals: [] };
+}
+
+/** 第3段階：指名された側の応答（または時間切れ）で解決する */
+export function respond(game: Game, playerId: string, version: number): PlayResult {
+  if (game.pending?.targetId !== playerId) return { ok: false, error: '応答する場面ではありません' };
+  if (version !== game.version) return { ok: false, error: '画面が古くなっています' };
+  const { actorId, card, targetId, guess } = game.pending;
+  return play(game, actorId, { card, targetId, guess, version });
 }
 
 /** 本人に送ってよい情報だけを組み立てる */

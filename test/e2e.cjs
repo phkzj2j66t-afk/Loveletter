@@ -37,6 +37,8 @@ const fs = require('node:fs');
 
     const rounds = Number(process.argv[2] ?? 20);
     let shotStage = false;
+    let timedOut = false;
+    let responses = 0;
     let shotWait = false;
     let shotPlayed = false;
     let played = 0;
@@ -78,6 +80,20 @@ const fs = require('node:fs');
             const guesses = page.locator('[data-guess]');
             if (await guesses.count()) await guesses.nth(Math.floor(Math.random() * 7)).tap();
             await page.tap('#confirm');
+            // 第3段階：相手を指名した場合は応答を待つ。最初の1回は時間切れを確認する
+            await other.waitForSelector('#challenge, #played');
+            if (await other.$('#respond')) {
+              await page.waitForSelector('#challenge');
+              assert.equal(await page.$('#respond'), null);
+              if (!timedOut) {
+                await other.screenshot({ path: `${shots}/5-challenge.png` });
+                await other.waitForSelector('#played', { timeout: 15000 });
+                timedOut = true;
+              } else {
+                await other.tap('#respond');
+              }
+              responses++;
+            }
             // 第3段階：両者に発表。結果は間を置いてから出る
             await Promise.all([page.waitForSelector('#played'), other.waitForSelector('#played')]);
             assert.equal(await other.$('#close-played'), null, '結果が即座に表示されています');
@@ -105,6 +121,7 @@ const fs = require('node:fs');
       }
     }
     assert.deepEqual(errors, []);
+    assert.ok(responses > 0 && timedOut, '応答の場面がありません');
     assert.ok(played >= rounds / 2, '相手のカード表示が出ていません');
     console.log(`OK: 2端末で${rounds}ラウンド完走、画面エラーなし`);
   } finally {
