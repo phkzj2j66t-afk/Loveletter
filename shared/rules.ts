@@ -34,7 +34,7 @@ export function shuffle<T>(items: T[], rng: () => number = Math.random): T[] {
 /** deck は末尾から引く。テストでは並びを指定できる。 */
 export function createGame(
   seats: { id: string; name: string }[],
-  opts: { deck?: Card[]; first?: number; rng?: () => number } = {},
+  opts: { deck?: Card[]; first?: number; rng?: () => number; version?: number; note?: string } = {},
 ): Game {
   const rng = opts.rng ?? Math.random;
   const deck = opts.deck ? [...opts.deck] : shuffle(fullDeck(), rng);
@@ -44,7 +44,7 @@ export function createGame(
   }));
   const game: Game = {
     players, deck, burned, turn: opts.first ?? Math.floor(rng() * seats.length),
-    version: 1, log: ['ラウンド開始'], result: null, last: null, pending: null,
+    version: opts.version ?? 1, log: [...(opts.note ? [opts.note] : []), 'ラウンド開始'], result: null, last: null, pending: null,
   };
   startTurn(game);
   return game;

@@ -1,25 +1,28 @@
 import { CARDS, type Card } from '../shared/cards.ts';
 import type { View } from '../shared/rules.ts';
 import { art } from './art.ts';
+import { MAX_PLAYERS, TOKENS_TO_WIN, type Match } from '../shared/match.ts';
 
-type ClientView = View & { responseRemainingMs: number | null };
-type RoomState = { code: string; hostId: string; started: boolean; players: { id: string; name: string }[] };
+type ClientView = View & { responseRemainingMs: number | null; match: Match };
+type RoomState = { code: string; hostId: string; started: boolean; players: { id: string; name: string; connected: boolean }[] };
 type Pick = { card: Card; targetId?: string; guess?: Card };
 
 const app = document.querySelector<HTMLElement>('#app')!;
 const notice = document.querySelector<HTMLElement>('#notice')!;
 let me = '';
 let room: RoomState | null = null;
-let view: View | null = null;
+let view: ClientView | null = null;
 let pick: Pick | null = null;
-let reveal: { ownerId: string; card: Card } | null = null;
+let reveal: { seq: number; ownerId: string; card: Card } | null = null;
+let seenReveal = 0;
+const KEY = 'loveletter.player';
 let source: EventSource | null = null;
 let seenPlay = 0; // 確認済みの結果
 let shownPlay = 0; // 発表を始めた結果
 let revealAt = 0; // 結果を明かす時刻
 let stageVersion = 0;
 let respondBy = 0; // 指名された側の持ち時間の終わり
-const SUSPENSE_MS = 2000;
+const SUSPENSE_MS = new URLSearchParams(location.search).has('fast') ? 100 : 2000; // fast は自動テスト用
 let busy = false;
 let noticeTimer = 0;
 
@@ -41,6 +44,20 @@ function h(tag: string, attrs: Record<string, unknown> = {}, ...children: (Node 
   return el;
 }
 
+// 保存が使えない環境でも遊べるように、失敗は無視する
+function stored(kind: 'sessionStorage' | 'localStorage'): string {
+  try { return window[kind].getItem(KEY) ?? ''; } catch { return ''; }
+}
+function remember(id: string) {
+  try { sessionStorage.setItem(KEY, id); localStorage.setItem(KEY, id); } catch { /* 無視 */ }
+}
+function forget(id: string) {
+  try {
+    if (stored('sessionStorage') === id) sessionStorage.removeItem(KEY);
+    if (stored('localStorage') === id) localStorage.removeItem(KEY);
+  } catch { /* 無視 */ }
+}
+
 async function post(path: string, body: object = {}): Promise<any> {
   if (busy) return null;
   busy = true;
@@ -49,7 +66,7 @@ async function post(path: string, body: object = {}): Promise<any> {
     const data = await res.json();
     if (res.ok) return data;
     toast(data.message);
-    if (res.status === 404) reset();
+    if (res.status === 404) ended();
   } catch {
     toast('サーバーに接続できません');
   } finally {
@@ -63,12 +80,37 @@ function reset() {
   source = null;
   me = '';
   room = view = pick = reveal = null;
-  seenPlay = shownPlay = stageVersion = 0;
+  seenPlay = shownPlay = stageVersion = seenReveal = 0;
   render();
+}
+
+/** 部屋がなくなった、または自分から退出した */
+function ended() {
+  forget(me);
+  reset();
+}
+
+/** 席が残っていれば接続する。サーバーに届かないときは少し待って再試行する */
+async function resume(id: string) {
+  me = id;
+  let status = 0;
+  try {
+    status = (await fetch('/api/check', { method: 'POST', body: JSON.stringify({ playerId: id }) })).status;
+  } catch { /* 再試行する */ }
+  if (me !== id) return;
+  if (status === 200) return connect(id);
+  if (status === 404) {
+    ended();
+    return toast('前の部屋は終了しています');
+  }
+  toast('再接続しています…');
+  window.setTimeout(() => { if (me === id && !source) resume(id); }, 2000);
 }
 
 function connect(playerId: string) {
   me = playerId;
+  remember(playerId);
+  source?.close();
   source = new EventSource(`/api/events?playerId=${playerId}`);
   const on = (name: string, fn: (data: any) => void) =>
     source!.addEventListener(name, (e) => fn(JSON.parse((e as MessageEvent).data)));
@@ -76,31 +118,38 @@ function connect(playerId: string) {
     room = data;
     if (!data.started) {
       view = pick = reveal = null;
-      seenPlay = shownPlay = stageVersion = 0;
+      seenPlay = shownPlay = stageVersion = seenReveal = 0;
     }
     render();
   });
   on('game:view', (data: ClientView) => {
     if (view?.version !== data.version) pick = null;
+    if (view && view.match.round !== data.match.round) reveal = null;
     if (data.responseRemainingMs !== null) respondBy = Date.now() + data.responseRemainingMs;
     view = data;
     render();
   });
   on('game:reveal', (data) => {
+    if (data.seq <= seenReveal) return;
     reveal = data;
     render();
   });
   on('room:closed', (data) => {
-    reset();
+    ended();
     toast(data.message);
   });
   source.onerror = () => {
     if (source?.readyState === EventSource.CLOSED) {
-      reset();
-      toast('接続が切れました');
+      source = null;
+      resume(playerId);
     }
   };
 }
+
+// 画面ロックや別アプリから戻ったら、つなぎ直して最新の状態を受け取る
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && me) resume(me);
+});
 
 function home() {
   const name = h('input', { id: 'name', maxlength: 10, placeholder: '名前（10文字まで）', autocomplete: 'off' }) as HTMLInputElement;
@@ -109,8 +158,10 @@ function home() {
     const data = await post(path, { name: name.value, code: code.value });
     if (data) connect(data.playerId);
   };
+  const previous = stored('localStorage');
   return [
     h('h1', {}, 'ラブレター'),
+    previous && h('button', { class: 'primary', id: 'resume', onclick: () => resume(previous) }, '前の対戦に戻る'),
     name,
     h('button', { class: 'primary', id: 'create', onclick: () => enter('create') }, '部屋を作る'),
     h('h2', {}, '部屋に参加する'),
@@ -120,17 +171,26 @@ function home() {
 }
 
 const leaveButton = () =>
-  h('button', { class: 'sub', onclick: async () => { if (await post('leave')) reset(); } }, '退出する');
+  h('button', {
+    class: 'sub',
+    onclick: async () => {
+      if (view && !view.match.winnerIds.length && !confirm('退出すると、全員の部屋が終了します。よろしいですか？')) return;
+      if (await post('leave')) ended();
+    },
+  }, '退出する');
 
 function lobby(r: RoomState) {
+  const n = r.players.length;
   return [
     h('h1', {}, '対戦相手を待っています'),
     h('p', {}, 'この合言葉を相手に伝えてください'),
     h('div', { class: 'code', id: 'roomcode' }, r.code),
-    h('h2', {}, `参加者 ${r.players.length}/2`),
-    ...r.players.map((p) => h('div', { class: 'panel member' }, p.name + (p.id === r.hostId ? '（作成者）' : ''))),
+    h('h2', {}, `参加者 ${n}/${MAX_PLAYERS}`),
+    ...r.players.map((p) => h('div', { class: 'panel member' },
+      p.name + (p.id === r.hostId ? '（作成者）' : ''), !p.connected && ' ⚠ 接続が切れています')),
+    n >= 2 && h('p', {}, `${n}人の場合、トークンを${TOKENS_TO_WIN[n]}個集めた人が勝ちです`),
     r.hostId === me
-      ? h('button', { class: 'primary', id: 'start', disabled: r.players.length < 2, onclick: () => post('start') }, '開始する')
+      ? h('button', { class: 'primary', id: 'start', disabled: n < 2, onclick: () => post('start') }, '開始する')
       : h('p', {}, '作成者の開始を待っています'),
     leaveButton(),
   ];
@@ -140,16 +200,22 @@ const nameOf = (id: string) => view!.players.find((p) => p.id === id)?.name ?? '
 const label = (c: Card) => `${c} ${CARDS[c].name}`;
 const picture = (c: Card) => art(c, CARDS[c].name);
 
-function table(v: View) {
+const hearts = (v: ClientView, id: string) => `♥ ${v.match.tokens[id]}/${v.match.target}`;
+const offline = (id: string) => room!.players.some((p) => p.id === id && !p.connected);
+
+function table(v: ClientView) {
   const mine = v.turnPlayerId === me && !v.result && !v.pending;
   return [
+    h('div', {}, `第${v.match.round}ラウンド`),
     h('div', { class: 'turn', id: 'turn' }, v.result ? '終了' : v.turnPlayerId === me ? 'あなたの手番です' : `${nameOf(v.turnPlayerId)}さんの手番です`),
     v.pending && !v.pending.targetId && stage(v),
     h('div', {}, `山札の残り ${v.deckCount}枚`),
     ...v.players.map((p) =>
       h('div', { class: 'panel' },
         h('b', {}, p.name + (p.id === me ? '（あなた）' : '')),
-        ` ${p.alive ? (p.protected ? '僧侶で保護中' : '参加中') : '脱落'}`,
+        ` ${p.alive ? (p.protected ? '僧侶で保護中' : '参加中') : '脱落'}　`,
+        h('span', { class: 'turn' }, hearts(v, p.id)),
+        offline(p.id) && h('div', { class: 'turn' }, '⚠ 接続が切れています。戻るのを待っています'),
         h('div', { class: 'discards' }, '捨て札：', p.discards.length === 0 && 'なし',
           ...p.discards.map((d) => h('span', { class: 'mini' }, picture(d), label(d)))),
       )),
@@ -193,7 +259,7 @@ function commitSheet(v: View, card: Card) {
 }
 
 /** 第2段階：全員がカードと効果を見ている中で、対象と宣言を選ぶ。捨て札を見られるよう画面内に置く */
-function stage(v: View) {
+function stage(v: ClientView) {
   const { actorId, card } = v.pending!;
   const mine = actorId === me;
   const head = [
@@ -227,12 +293,12 @@ function stage(v: View) {
 
 const needsChoice = (card: Card) => [1, 2, 3, 5, 6].includes(card);
 
-function revealSheet(r: { ownerId: string; card: Card }) {
+function revealSheet(r: { seq: number; ownerId: string; card: Card }) {
   return sheet(
     h('h2', {}, r.ownerId === me ? '交換後のあなたの手札' : `${nameOf(r.ownerId)}さんの手札`),
     h('div', { class: 'big' }, picture(r.card)),
     h('p', { class: 'code' }, CARDS[r.card].name),
-    h('button', { class: 'primary', id: 'close-reveal', onclick: () => { reveal = null; render(); } }, '閉じる'),
+    h('button', { class: 'primary', id: 'close-reveal', onclick: () => { seenReveal = r.seq; reveal = null; render(); } }, '閉じる'),
   );
 }
 
@@ -251,7 +317,7 @@ function challengeSheet(v: View) {
   const { actorId, card, targetId, guess } = v.pending!;
   const targeted = targetId === me;
   return sheet(
-    h('h2', { id: 'challenge' }, targeted ? `${nameOf(actorId)}さんがあなたを指名しました！` : `${nameOf(targetId!)}さんを指名しました`),
+    h('h2', { id: 'challenge' }, targeted ? `${nameOf(actorId)}さんがあなたを指名しました！` : actorId === me ? `${nameOf(targetId!)}さんを指名しました` : `${nameOf(actorId)}さんが${nameOf(targetId!)}さんを指名しました`),
     h('div', { class: 'big' }, picture(card)),
     h('p', { class: 'choice' }, CARDS[card].name),
     !!guess && h('p', { class: 'choice' }, `宣言：「${CARDS[guess].name}」`),
@@ -297,25 +363,36 @@ function resultLines(v: View): string[] {
   return ['何も起こりませんでした'];
 }
 
-function resultSheet(v: View) {
+function resultSheet(v: ClientView) {
   const result = v.result!;
-  const title = result.winnerIds.length > 1 ? '引き分け' : result.winnerIds[0] === me ? 'あなたの勝ち' : `${nameOf(result.winnerIds[0]!)}さんの勝ち`;
+  const names = (ids: string[]) => ids.map((id) => (id === me ? 'あなた' : `${nameOf(id)}さん`)).join('と');
+  const champions = v.match.winnerIds;
+  const host = room!.hostId === me;
   return sheet(
-    h('h2', { id: 'result' }, title),
+    champions.length
+      ? h('h2', { id: 'match-winner' }, `ゲーム終了！ ${names(champions)}の勝ち`)
+      : h('h2', {}, `第${v.match.round}ラウンド終了`),
+    h('h2', { id: 'result' }, `ラウンドの勝者：${names(result.winnerIds)}`),
     h('p', {}, result.reason === 'deck' ? '山札がなくなりました' : '残りが1人になりました'),
     ...result.hands.map((x) => h('div', { class: 'panel' }, `${nameOf(x.id)}：${label(x.card)}`)),
+    h('div', { class: 'panel' }, ...v.players.map((p) => h('div', {}, `${p.name}　${hearts(v, p.id)}`))),
     h('div', { class: 'panel log' }, ...v.log.slice(-4).map((line) => h('div', {}, line))),
-    h('button', { class: 'primary', id: 'rematch', onclick: () => post('rematch') }, 'もう一度'),
+    !host && h('p', {}, '作成者の操作を待っています'),
+    host && !champions.length && h('button', { class: 'primary', id: 'next', onclick: () => post('next') }, '次のラウンド'),
+    host && champions.length > 0 && h('button', { class: 'primary', id: 'rematch', onclick: () => post('rematch') }, 'もう一度'),
     leaveButton(),
   );
 }
 
+/** false などが文字として表示されないように、要素だけを並べる */
+const show = (items: unknown[]) => app.replaceChildren(...items.filter((x): x is HTMLElement => x instanceof HTMLElement));
+
 function render() {
-  if (!room) return void app.replaceChildren(...home());
-  if (!view) return void app.replaceChildren(...lobby(room));
+  if (!room) return void show(home());
+  if (!view) return void show(lobby(room));
   const unseen = view.last && view.last.seq > seenPlay;
   const overlay = view.pending?.targetId ? challengeSheet(view) : unseen ? playedSheet(view) : reveal ? revealSheet(reveal) : view.result ? resultSheet(view) : pick && !view.pending ? commitSheet(view, pick.card) : null;
-  app.replaceChildren(...[...table(view), overlay].filter((x): x is HTMLElement => !!x));
+  show([...table(view), overlay]);
   if (view.pending && !overlay && stageVersion !== view.version) {
     stageVersion = view.version;
     window.scrollTo(0, 0);
@@ -323,3 +400,5 @@ function render() {
 }
 
 render();
+// 読み込み直した場合は、同じ席に自動で戻る
+if (stored('sessionStorage')) resume(stored('sessionStorage'));

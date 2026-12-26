@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createGame, play, declare, choose, respond, viewFor, fullDeck, validTargets, type Game } from '../shared/rules.ts';
 import type { Card } from '../shared/cards.ts';
+import { newMatch, award } from '../shared/match.ts';
 
 const seats = [{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }];
 /** Aが a と drawn を持ち、Bが b を持つ局面。rest は以降に引く順。 */
@@ -176,4 +177,50 @@ test('指名する相手がいないカードは、応答を待たずに解決�
   assert.ok(choose(g, 'a', { card: 4, version: g.version }).ok);
   assert.equal(g.pending, null);
   assert.equal(g.turn, B);
+});
+test('トークン：人数ごとの規定数に達するとゲーム終了', () => {
+  for (const [n, target] of [[2, 7], [3, 5], [4, 4]] as const) {
+    const ids = Array.from({ length: n }, (_, i) => `p${i}`);
+    const m = newMatch(ids);
+    for (let round = 1; round <= target; round++) {
+      assert.deepEqual(m.winnerIds, []);
+      m.round = round;
+      award(m, ['p0']);
+      award(m, ['p0']); // 二重には渡らない
+    }
+    assert.equal(m.tokens.p0, target);
+    assert.deepEqual(m.winnerIds, ['p0']);
+  }
+});
+test('2・3・4人の自動対戦を各1000ゲーム：必ず勝者が決まり、カードは常に16枚', () => {
+  let seed = 7;
+  const rng = () => ((seed = (seed * 48271) % 2147483647) - 1) / 2147483646;
+  const pickOne = <T>(a: T[]) => a[Math.floor(rng() * a.length)]!;
+  for (const n of [2, 3, 4]) {
+    const people = Array.from({ length: n }, (_, i) => ({ id: `p${i}`, name: `P${i}` }));
+    for (let game = 0; game < 1000; game++) {
+      const match = newMatch(people.map((p) => p.id));
+      while (!match.winnerIds.length) {
+        assert.ok(match.round < 60);
+        const g = createGame(people, { rng });
+        for (let step = 0; !g.result; step++) {
+          assert.ok(step < 20);
+          const p = g.players[g.turn]!;
+          assert.ok(p.alive);
+          const card = pickOne(p.hand);
+          assert.ok(declare(g, p.id, { card, version: g.version }).ok);
+          const targets = validTargets(g, p.id, card);
+          const r = choose(g, p.id, { card, version: g.version,
+            targetId: targets.length ? pickOne(targets) : undefined,
+            guess: card === 1 && targets.length ? pickOne<Card>([2, 3, 4, 5, 6, 7, 8]) : undefined });
+          assert.ok(r.ok, JSON.stringify(r));
+          if (g.pending) assert.ok(respond(g, g.pending.targetId!, g.version).ok);
+          const total = g.deck.length + (g.burned ? 1 : 0) + g.players.reduce((s, q) => s + q.hand.length + q.discards.length, 0);
+          assert.equal(total, 16);
+        }
+        award(match, g.result.winnerIds);
+        if (!match.winnerIds.length) match.round++;
+      }
+    }
+  }
 });

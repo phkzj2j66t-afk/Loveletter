@@ -1,4 +1,4 @@
-// 2端末を模した通しテスト。要 playwright。 使い方: node test/e2e.cjs [回数]
+// 2〜4端末を模した通しテスト。要 playwright。 使い方: node test/e2e.cjs [人数]
 const { chromium, devices } = require('playwright');
 const { spawn } = require('node:child_process');
 const assert = require('node:assert/strict');
@@ -6,7 +6,8 @@ const path = require('node:path');
 const fs = require('node:fs');
 
 (async () => {
-  const PORT = 3111;
+  const players = Number(process.argv[2] ?? 2);
+  const PORT = 3110 + players;
   const shots = path.join(__dirname, '..', 'screenshots');
   fs.mkdirSync(shots, { recursive: true });
   const server = spawn('node', [path.join(__dirname, '..', 'server.ts')], { env: { ...process.env, PORT } });
@@ -17,115 +18,94 @@ const fs = require('node:fs');
   const browser = await chromium.launch();
   const errors = [];
   try {
-    const open = async (opts) => {
+    const pages = [];
+    for (let i = 0; i < players; i++) {
+      const opts = i === 1 ? { viewport: { width: 810, height: 1080 }, hasTouch: true }
+        : { viewport: devices['iPhone 13'].viewport, hasTouch: true, isMobile: true };
       const page = await (await browser.newContext(opts)).newPage();
       page.on('pageerror', (e) => errors.push(e.message));
-      await page.goto(`http://localhost:${PORT}`);
-      return page;
-    };
-    const phone = await open({ viewport: devices['iPhone 13'].viewport, hasTouch: true, isMobile: true });
-    const tablet = await open({ viewport: { width: 810, height: 1080 }, hasTouch: true });
-    await phone.screenshot({ path: `${shots}/1-home.png` });
-    await phone.fill('#name', 'はな');
-    await phone.tap('#create');
-    const code = await phone.textContent('#roomcode');
-    await tablet.fill('#name', 'たろう');
-    await tablet.fill('#code', code);
-    await tablet.tap('#join');
-    await phone.waitForSelector('#start:not([disabled])');
-    await phone.screenshot({ path: `${shots}/2-lobby.png` });
-
-    const rounds = Number(process.argv[2] ?? 20);
-    let shotStage = false;
-    let timedOut = false;
-    let responses = 0;
-    let shotWait = false;
-    let shotPlayed = false;
-    let played = 0;
-    await phone.tap('#start');
-    for (let round = 0; round < rounds; round++) {
-      if (process.env.E2E_LOG) console.log('round', round + 1);
-      await Promise.all([phone.waitForSelector('#turn'), tablet.waitForSelector('#turn')]);
-      if (round === 0) await tablet.screenshot({ path: `${shots}/3-table-tablet.png` });
-      for (let step = 0; !(await phone.$('#result')); step++) {
-        assert.ok(step < 80, '進行が止まりました');
-        let acted = false;
-        for (const page of [phone, tablet]) {
-          if (await page.$('#close-played')) {
-            await page.tap('#close-played'); played++; acted = true; continue;
-          }
-          if (await page.$('#close-reveal')) { await page.tap('#close-reveal'); acted = true; continue; }
-          const cards = await page.$$('button.card:not([disabled])');
-          const other = page === phone ? tablet : phone;
-          if (cards.length && !(await page.$('#result'))) {
-            // 第1段階：カードを決める。姫はなるべく出さない
-            const values = await Promise.all(cards.map((c) => c.getAttribute('data-card')));
-            let i = Math.floor(Math.random() * cards.length);
-            if (values[i] === '8') i = 1 - i;
-            await cards[i].tap();
-            await page.tap('#commit');
-            await page.waitForSelector('#stage-choose');
-            // 相手には、前の結果を閉じれば公開されたカードが見える
-            if (await other.$('#close-played')) { await other.tap('#close-played'); played++; }
-            if (await other.$('#close-reveal')) await other.tap('#close-reveal');
-            await other.waitForSelector('#stage-watch');
-            if (!shotStage) {
-              await page.screenshot({ path: `${shots}/4-choose.png` });
-              await other.screenshot({ path: `${shots}/4-watch.png` });
-              shotStage = true;
-            }
-            // 第2段階：対象と宣言
-            const chips = page.locator('#stage-choose .targets button');
-            if (await chips.count()) await chips.first().tap();
-            const guesses = page.locator('[data-guess]');
-            if (await guesses.count()) await guesses.nth(Math.floor(Math.random() * 7)).tap();
-            await page.tap('#confirm');
-            // 第3段階：相手を指名した場合は応答を待つ。最初の1回は時間切れを確認する
-            await other.waitForSelector('#challenge, #played');
-            if (await other.$('#respond')) {
-              await page.waitForSelector('#challenge');
-              assert.equal(await page.$('#respond'), null);
-              if (!timedOut) {
-                await other.screenshot({ path: `${shots}/5-challenge.png` });
-                await other.waitForSelector('#played', { timeout: 15000 });
-                timedOut = true;
-              } else {
-                await other.tap('#respond');
-              }
-              responses++;
-            }
-            // 第3段階：両者に発表。結果は間を置いてから出る
-            await Promise.all([page.waitForSelector('#played'), other.waitForSelector('#played')]);
-            assert.equal(await other.$('#close-played'), null, '結果が即座に表示されています');
-            if (!shotWait) { await other.screenshot({ path: `${shots}/5-suspense.png` }); shotWait = true; }
-            await Promise.all([page.waitForSelector('#close-played'), other.waitForSelector('#close-played')]);
-            if (!shotPlayed) { await other.screenshot({ path: `${shots}/6-played.png` }); shotPlayed = true; }
-          } else continue;
-          acted = true;
-        }
-        if (!acted) await phone.waitForTimeout(50);
-      }
-      await tablet.waitForSelector('#result, #close-reveal, #close-played');
-      for (const page of [phone, tablet]) if (await page.$('#close-played')) { await page.tap('#close-played'); played++; }
-      for (const page of [phone, tablet]) if (await page.$('#close-reveal')) await page.tap('#close-reveal');
-      if (round === 0) await phone.screenshot({ path: `${shots}/5-result.png` });
-      for (const page of [phone, tablet]) {
-        const overflow = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
-        assert.ok(overflow <= 0, '横スクロールが出ています');
-      }
-      if (round < rounds - 1) {
-        await phone.tap('#rematch');
-        // 配札直後に大臣で決着することがあるため、両端末がロビーに戻ってから開始する
-        await tablet.waitForSelector('#roomcode');
-        await phone.tap('#start:not([disabled])');
-      }
+      await page.goto(`http://localhost:${PORT}/?fast`);
+      pages.push(page);
     }
+    const [host, ...guests] = pages;
+    await host.fill('#name', 'はな');
+    await host.tap('#create');
+    const code = await host.textContent('#roomcode');
+    for (const [i, g] of guests.entries()) {
+      await g.fill('#name', ['たろう', 'みお', 'けん'][i]);
+      await g.fill('#code', code);
+      await g.tap('#join');
+    }
+    await host.waitForSelector(`.member >> nth=${players - 1}`);
+    await host.tap('#start');
+
+    const shot = async (page, name) => { if (!fs.existsSync(`${shots}/${players}-${name}.png`)) await page.screenshot({ path: `${shots}/${players}-${name}.png` }); };
+    for (const f of fs.readdirSync(shots)) if (f.startsWith(`${players}-`)) fs.rmSync(`${shots}/${f}`);
+    // 1つ操作できたら true。要素が描き直されて消えた場合は、次の周回でやり直す
+    const act = async (page) => {
+      const tap = async (sel) => { if (!(await page.$(sel))) return false; await page.tap(sel, { timeout: 2000 }); return true; };
+      if (await tap('#respond')) return true;
+      if (await tap('#close-played')) return true;
+      if (await tap('#close-reveal')) return true;
+      if (await page.$('#match-winner')) return false;
+      if (await tap('#next')) return true;
+      if (await page.$('.sheet')) {
+        return tap('#commit');
+      }
+      if (await page.$('#stage-choose')) {
+        const targets = page.locator('#stage-choose .targets button');
+        const n = await targets.count();
+        if (n) await targets.nth(Math.floor(Math.random() * n)).tap({ timeout: 2000 });
+        const guesses = page.locator('[data-guess]');
+        if (await guesses.count()) await guesses.nth(Math.floor(Math.random() * 7)).tap({ timeout: 2000 });
+        await shot(page, 'choose');
+        return tap('#confirm:not([disabled])');
+      }
+      const cards = await page.$$('button.card:not([disabled])');
+      if (!cards.length) return false;
+      const values = await Promise.all(cards.map((c) => c.getAttribute('data-card')));
+      let i = Math.floor(Math.random() * cards.length);
+      if (values[i] === '8') i = 1 - i;
+      await cards[i].tap({ timeout: 2000 });
+      return true;
+    };
+
+    let reloaded = false;
+    let rounds = 0;
+    const deadline = Date.now() + 240_000;
+    let lastAction = Date.now();
+    while (!(await host.$('#match-winner'))) {
+      assert.ok(Date.now() < deadline && Date.now() - lastAction < 20_000, '進行が止まりました');
+      for (const page of pages) {
+        try {
+          if (await page.$('#challenge')) await shot(page, 'challenge');
+          if (await page.$('#next')) { await shot(page, 'round'); rounds++; }
+          if (await act(page)) lastAction = Date.now();
+        } catch (e) {
+          if (!/Timeout|not attached|not stable/.test(e.message)) throw e;
+        }
+      }
+      // 途中で1台を読み込み直し、同じ席に戻れることを確かめる
+      if (!reloaded && rounds > 0 && (await guests[0].$('#turn'))) {
+        await guests[0].reload();
+        await guests[0].waitForSelector('#turn, #close-played', { timeout: 10000 });
+        reloaded = true;
+      }
+      await host.waitForTimeout(30);
+    }
+    for (const page of pages) {
+      for (let i = 0; i < 5 && !(await page.$('#match-winner')); i++) { await act(page); await page.waitForTimeout(200); }
+      await page.waitForSelector('#match-winner');
+      assert.ok((await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)) <= 0, '横スクロールが出ています');
+    }
+    await shot(host, 'winner');
+    await host.tap('#rematch');
+    for (const page of pages) await page.waitForSelector('#roomcode');
+    assert.ok(reloaded, '再接続を確認できていません');
     assert.deepEqual(errors, []);
-    assert.ok(responses > 0 && timedOut, '応答の場面がありません');
-    assert.ok(played >= rounds / 2, '相手のカード表示が出ていません');
-    console.log(`OK: 2端末で${rounds}ラウンド完走、画面エラーなし`);
+    console.log(`OK: ${players}人でゲーム終了まで（${rounds + 1}ラウンド）、再読み込み後の復帰も確認`);
   } finally {
     await browser.close();
     server.kill();
   }
-})().catch((e) => { console.error(e); process.exit(1); });
+})().catch((e) => { console.error(e.message); process.exit(1); });

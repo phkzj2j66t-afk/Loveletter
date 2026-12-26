@@ -39,7 +39,6 @@ test('2人が同じ部屋に入り、開始すると各自の手札だけが届�
   const sa = await s.listen(a.playerId);
   const b = (await s.post('join', { code: a.code, name: 'B' })).data;
   const sb = await s.listen(b.playerId);
-  assert.equal((await s.post('join', { code: a.code, name: 'C' })).status, 400);
   assert.equal((await s.post('start', { playerId: b.playerId })).status, 400);
   assert.equal((await s.post('start', { playerId: a.playerId })).status, 200);
   await wait(100);
@@ -52,17 +51,48 @@ test('2人が同じ部屋に入り、開始すると各自の手札だけが届�
   assert.ok(views.every((v) => v.players.every((p: object) => !('hand' in p))));
   s.stop();
 });
-test('切断すると相手に通知して部屋を終了する', async () => {
-  const s = await boot(150);
+test('対戦中に切断しても席が残り、同じ席に戻れる', async () => {
+  const s = await boot(100);
   const a = (await s.post('create', { name: 'A' })).data;
   const sa = await s.listen(a.playerId);
   const b = (await s.post('join', { code: a.code, name: 'B' })).data;
   const sb = await s.listen(b.playerId);
   await s.post('start', { playerId: a.playerId });
+  await wait(50);
+  const hand = (x: typeof sb) => x.got.filter((m) => m.event === 'game:view').at(-1)!.data.yourHand;
+  const before = hand(sb);
   sb.close();
-  await wait(500);
-  assert.ok(sa.got.some((m) => m.event === 'room:closed'));
-  assert.equal((await s.post('start', { playerId: a.playerId })).status, 404);
+  await wait(400);
+  const state = () => sa.got.filter((m) => m.event === 'room:state').at(-1)!.data;
+  assert.equal(state().players[1].connected, false);
+  assert.equal((await s.post('check', { playerId: b.playerId })).status, 200);
+  const again = await s.listen(b.playerId);
+  await wait(100);
+  assert.deepEqual(hand(again), before);
+  assert.equal(state().players[1].connected, true);
+  s.stop();
+});
+test('ロビーで切断した参加者は、しばらくすると外れる', async () => {
+  const s = await boot(100);
+  const a = (await s.post('create', { name: 'A' })).data;
+  const sa = await s.listen(a.playerId);
+  const b = (await s.post('join', { code: a.code, name: 'B' })).data;
+  const sb = await s.listen(b.playerId);
+  sb.close();
+  await wait(400);
+  assert.equal(sa.got.filter((m) => m.event === 'room:state').at(-1)!.data.players.length, 1);
+  s.stop();
+});
+test('4人まで入れる。満員・対戦中・存在しない部屋は理由を返す', async () => {
+  const s = await boot(5000);
+  const a = (await s.post('create', { name: 'A' })).data;
+  for (const name of ['A', 'C', 'D']) assert.equal((await s.post('join', { code: a.code, name })).status, 200);
+  assert.match((await s.post('join', { code: a.code, name: 'E' })).data.message, /満員/);
+  await s.post('start', { playerId: a.playerId });
+  assert.match((await s.post('join', { code: a.code, name: 'E' })).data.message, /対戦中/);
+  const none = a.code === '0000' ? '0001' : '0000';
+  assert.match((await s.post('join', { code: none, name: 'E' })).data.message, /ありません/);
+  assert.equal((await s.post('next', { playerId: a.playerId })).status, 400);
   s.stop();
 });
 test('公開対象外のファイルは返さない', async () => {
