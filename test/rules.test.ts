@@ -144,3 +144,11 @@ test('ランダム対戦20000回が必ず終了し、カードは常に16枚', (
     }
   }
 });
+test('出したカードと結果は両者に同じ内容で公開される', () => {
+  const g = setup(2, 8, 1);
+  act(g, 'a', 2, 'b');
+  const [va, vb] = [viewFor(g, 'a').last, viewFor(g, 'b').last];
+  assert.deepEqual(va, vb);
+  assert.equal(va?.card, 2);
+  assert.ok(!va!.lines.join().includes('姫'), '道化で見た手札は公開しない');
+});

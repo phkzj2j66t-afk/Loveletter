@@ -14,6 +14,7 @@ const FILES: Record<string, [string, string]> = {
   '/': ['public/index.html', 'text/html'],
   '/style.css': ['public/style.css', 'text/css'],
   '/public/client.ts': ['public/client.ts', 'text/javascript'],
+  '/public/art.ts': ['public/art.ts', 'text/javascript'],
   '/shared/cards.ts': ['shared/cards.ts', 'text/javascript'],
 };
 

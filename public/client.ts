@@ -1,5 +1,6 @@
 import { CARDS, type Card } from '../shared/cards.ts';
 import type { View } from '../shared/rules.ts';
+import { art } from './art.ts';
 
 type RoomState = { code: string; hostId: string; started: boolean; players: { id: string; name: string }[] };
 type Pick = { card: Card; targetId?: string; guess?: Card };
@@ -12,6 +13,7 @@ let view: View | null = null;
 let pick: Pick | null = null;
 let reveal: { ownerId: string; card: Card } | null = null;
 let source: EventSource | null = null;
+let seenPlay = 0; // 確認済みの「出されたカード」
 let busy = false;
 let noticeTimer = 0;
 
@@ -55,6 +57,7 @@ function reset() {
   source = null;
   me = '';
   room = view = pick = reveal = null;
+  seenPlay = 0;
   render();
 }
 
@@ -65,7 +68,10 @@ function connect(playerId: string) {
     source!.addEventListener(name, (e) => fn(JSON.parse((e as MessageEvent).data)));
   on('room:state', (data: RoomState) => {
     room = data;
-    if (!data.started) view = pick = reveal = null;
+    if (!data.started) {
+      view = pick = reveal = null;
+      seenPlay = 0;
+    }
     render();
   });
   on('game:view', (data: View) => {
@@ -125,6 +131,7 @@ function lobby(r: RoomState) {
 
 const nameOf = (id: string) => view!.players.find((p) => p.id === id)?.name ?? '';
 const label = (c: Card) => `${c} ${CARDS[c].name}`;
+const picture = (c: Card) => art(c, CARDS[c].name);
 
 function table(v: View) {
   const mine = v.turnPlayerId === me && !v.result;
@@ -135,12 +142,19 @@ function table(v: View) {
       h('div', { class: 'panel' },
         h('b', {}, p.name + (p.id === me ? '（あなた）' : '')),
         ` ${p.alive ? (p.protected ? '僧侶で保護中' : '参加中') : '脱落'}`,
-        h('div', {}, `捨て札：${p.discards.map(label).join('、') || 'なし'}`),
+        h('div', { class: 'discards' }, '捨て札：', p.discards.length === 0 && 'なし',
+          ...p.discards.map((d) => h('span', { class: 'mini' }, picture(d), label(d)))),
       )),
+    v.last && h('div', { class: 'panel field', id: 'field' },
+      picture(v.last.card),
+      h('div', {},
+        h('b', {}, `場：${v.last.actorId === me ? 'あなた' : nameOf(v.last.actorId)}が出した ${label(v.last.card)}`),
+        ...v.last.lines.slice(1).map((line) => h('div', {}, line)))),
     h('h2', {}, 'あなたの手札'),
     h('div', { class: 'hand' },
       ...v.yourHand.map((c) =>
         h('button', { class: 'card', 'data-card': c, disabled: !mine, onclick: () => { pick = { card: c }; render(); } },
+          picture(c),
           h('b', {}, label(c)),
           h('small', {}, CARDS[c].text)))),
     h('h2', {}, '行動の記録'),
@@ -170,6 +184,7 @@ function actionSheet(v: View, p: Pick) {
   };
   return sheet(
     h('h2', {}, `${label(p.card)}を出す`),
+    h('div', { class: 'big' }, picture(p.card)),
     h('p', {}, CARDS[p.card].text),
     p.card === 8 && h('p', { class: 'turn' }, '姫を出すと、あなたは脱落します'),
     needs && targets.length === 0 && h('p', {}, '対象がいないため、効果なしで捨てます'),
@@ -187,8 +202,22 @@ function actionSheet(v: View, p: Pick) {
 function revealSheet(r: { ownerId: string; card: Card }) {
   return sheet(
     h('h2', {}, r.ownerId === me ? '交換後のあなたの手札' : `${nameOf(r.ownerId)}さんの手札`),
+    h('div', { class: 'big' }, picture(r.card)),
     h('p', { class: 'code' }, CARDS[r.card].name),
     h('button', { class: 'primary', id: 'close-reveal', onclick: () => { reveal = null; render(); } }, '閉じる'),
+  );
+}
+
+/** 相手が出したカードを大きく見せる */
+function playedSheet(v: View) {
+  const last = v.last!;
+  return sheet(
+    h('h2', { id: 'played' }, `${nameOf(last.actorId)}さんが出したカード`),
+    h('div', { class: 'big' }, picture(last.card)),
+    h('p', { class: 'code' }, CARDS[last.card].name),
+    h('p', {}, CARDS[last.card].text),
+    h('div', { class: 'panel' }, ...last.lines.map((line) => h('div', {}, line))),
+    h('button', { class: 'primary', id: 'close-played', onclick: () => { seenPlay = last.seq; render(); } }, '確認した'),
   );
 }
 
@@ -208,7 +237,8 @@ function resultSheet(v: View) {
 function render() {
   if (!room) return void app.replaceChildren(...home());
   if (!view) return void app.replaceChildren(...lobby(room));
-  const overlay = reveal ? revealSheet(reveal) : view.result ? resultSheet(view) : pick ? actionSheet(view, pick) : null;
+  const unseen = view.last && view.last.actorId !== me && view.last.seq > seenPlay;
+  const overlay = unseen ? playedSheet(view) : reveal ? revealSheet(reveal) : view.result ? resultSheet(view) : pick ? actionSheet(view, pick) : null;
   app.replaceChildren(...[...table(view), overlay].filter((x): x is HTMLElement => !!x));
 }
 

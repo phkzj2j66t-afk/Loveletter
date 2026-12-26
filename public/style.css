@@ -23,3 +23,12 @@ button[aria-pressed="true"] { outline:3px solid var(--accent); }
 .sheet { position:fixed; inset:0; background:#0007; display:flex; align-items:flex-end; justify-content:center; }
 .sheet > div { background:var(--bg); width:100%; max-width:640px; max-height:90vh; overflow-y:auto; border-radius:16px 16px 0 0; padding:16px; }
 #notice { position:fixed; top:8px; left:8px; right:8px; background:var(--fg); color:#fff; padding:12px; border-radius:10px; text-align:center; z-index:2; }
+.art { display:block; line-height:0; }
+.art svg { width:100%; height:auto; }
+.card .art { width:100%; max-width:150px; margin:0 auto; }
+.big .art { width:clamp(96px, 16vh, 160px); margin:0 auto; }
+.field { display:flex; gap:12px; align-items:center; border:2px solid var(--accent); }
+.field .art { width:80px; flex:none; }
+.discards { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
+.mini { display:inline-flex; flex-direction:column; align-items:center; font-size:11px; }
+.mini .art { width:44px; }

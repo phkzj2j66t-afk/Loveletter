@@ -47,7 +47,9 @@ test('2人が同じ部屋に入り、開始すると各自の手札だけが届�
   assert.deepEqual(last(sa, 'room:state').players, last(sb, 'room:state').players);
   const views = [last(sa, 'game:view'), last(sb, 'game:view')];
   assert.equal(views[0].version, views[1].version);
-  assert.deepEqual(views.map((v) => v.yourHand.length).sort(), [1, 2]);
+  // 配札直後に大臣で決着した場合は、脱落者の手札が空になる
+  if (!views[0].result) assert.deepEqual(views.map((v) => v.yourHand.length).sort(), [1, 2]);
+  assert.ok(views.every((v) => v.players.every((p: object) => !('hand' in p))));
   s.stop();
 });
 test('切断すると相手に通知して部屋を終了する', async () => {

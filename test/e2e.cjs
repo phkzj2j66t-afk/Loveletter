@@ -10,7 +10,10 @@ const fs = require('node:fs');
   const shots = path.join(__dirname, '..', 'screenshots');
   fs.mkdirSync(shots, { recursive: true });
   const server = spawn('node', [path.join(__dirname, '..', 'server.ts')], { env: { ...process.env, PORT } });
-  await new Promise((r) => server.stdout.once('data', r));
+  await new Promise((resolve, reject) => {
+    server.stdout.once('data', resolve);
+    server.once('exit', () => reject(new Error(`サーバーを起動できません（ポート${PORT}が使用中の可能性）`)));
+  });
   const browser = await chromium.launch();
   const errors = [];
   try {
@@ -34,14 +37,21 @@ const fs = require('node:fs');
 
     const rounds = Number(process.argv[2] ?? 20);
     let shotSheet = false;
+    let shotPlayed = false;
+    let played = 0;
     await phone.tap('#start');
     for (let round = 0; round < rounds; round++) {
+      if (process.env.E2E_LOG) console.log('round', round + 1);
       await Promise.all([phone.waitForSelector('#turn'), tablet.waitForSelector('#turn')]);
       if (round === 0) await tablet.screenshot({ path: `${shots}/3-table-tablet.png` });
       for (let step = 0; !(await phone.$('#result')); step++) {
         assert.ok(step < 80, '進行が止まりました');
         let acted = false;
         for (const page of [phone, tablet]) {
+          if (await page.$('#close-played')) {
+            if (!shotPlayed) { await page.screenshot({ path: `${shots}/6-played.png` }); shotPlayed = true; }
+            await page.tap('#close-played'); played++; acted = true; continue;
+          }
           if (await page.$('#close-reveal')) { await page.tap('#close-reveal'); acted = true; continue; }
           const cards = await page.$$('button.card:not([disabled])');
           if (!cards.length || (await page.$('#result'))) continue;
@@ -62,7 +72,8 @@ const fs = require('node:fs');
         }
         if (!acted) await phone.waitForTimeout(50);
       }
-      await tablet.waitForSelector('#result, #close-reveal');
+      await tablet.waitForSelector('#result, #close-reveal, #close-played');
+      for (const page of [phone, tablet]) if (await page.$('#close-played')) { await page.tap('#close-played'); played++; }
       for (const page of [phone, tablet]) if (await page.$('#close-reveal')) await page.tap('#close-reveal');
       if (round === 0) await phone.screenshot({ path: `${shots}/5-result.png` });
       for (const page of [phone, tablet]) {
@@ -77,6 +88,7 @@ const fs = require('node:fs');
       }
     }
     assert.deepEqual(errors, []);
+    assert.ok(played >= rounds / 2, '相手のカード表示が出ていません');
     console.log(`OK: 2端末で${rounds}ラウンド完走、画面エラーなし`);
   } finally {
     await browser.close();

@@ -2,7 +2,10 @@ import { CARDS, type Card } from './cards.ts';
 
 export type Player = { id: string; name: string; hand: Card[]; discards: Card[]; alive: boolean; protected: boolean };
 export type Result = { winnerIds: string[]; reason: 'last' | 'deck'; hands: { id: string; card: Card }[] };
+/** 直前に出されたカード。全員に公開してよい情報だけを持つ */
+export type Play = { seq: number; actorId: string; card: Card; targetId?: string; lines: string[] };
 export type Game = {
+  last: Play | null;
   players: Player[]; deck: Card[]; burned: Card | null; turn: number;
   version: number; log: string[]; result: Result | null;
 };
@@ -39,7 +42,7 @@ export function createGame(
   }));
   const game: Game = {
     players, deck, burned, turn: opts.first ?? Math.floor(rng() * seats.length),
-    version: 1, log: ['ラウンド開始'], result: null,
+    version: 1, log: ['ラウンド開始'], result: null, last: null,
   };
   startTurn(game);
   return game;
@@ -121,6 +124,7 @@ export function play(game: Game, actorId: string, action: Action): PlayResult {
   actor.hand.splice(index, 1);
   actor.discards.push(card);
   const reveals: Reveal[] = [];
+  const logStart = game.log.length;
   const name = CARDS[card].name;
   game.log.push(`${actor.name}が${name}を出した${target ? `（対象：${target.name}）` : ''}`);
   if (needsTarget(card) && !target) game.log.push('対象がいないため効果なし');
@@ -161,6 +165,7 @@ export function play(game: Game, actorId: string, action: Action): PlayResult {
     }
   }
   if (!finishIfOver(game)) advance(game);
+  game.last = { seq: game.version, actorId, card, targetId: target?.id, lines: game.log.slice(logStart) };
   return { ok: true, reveals };
 }
 
@@ -176,6 +181,7 @@ export function viewFor(game: Game, viewerId: string) {
     })),
     log: [...game.log],
     result: game.result,
+    last: game.last,
   };
 }
 export type View = ReturnType<typeof viewFor>;
