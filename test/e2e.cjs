@@ -45,7 +45,11 @@ const fs = require('node:fs');
     const act = async (page) => {
       const tap = async (sel) => { if (!(await page.$(sel))) return false; await page.tap(sel, { timeout: 2000 }); return true; };
       if (await tap('#respond')) return true;
-      if (await tap('#close-played')) return true;
+      if (await page.$('#close-played')) {
+        if (await page.$('.fx')) await shot(page, 'fx-effect');
+        return tap('#close-played');
+      }
+      if ((await page.$('#result')) && (await page.$('.fx'))) await shot(page, 'fx-round');
       if (await tap('#close-reveal')) return true;
       if (await page.$('#match-winner')) return false;
       if (await tap('#next')) return true;

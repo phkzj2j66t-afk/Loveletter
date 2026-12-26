@@ -38,3 +38,21 @@ button[aria-pressed="true"] { outline:3px solid var(--accent); }
 .choice { font-size:20px; font-weight:700; text-align:center; margin:8px 0; }
 .waiting { color:var(--accent); animation:pulse 1.2s ease-in-out infinite; text-align:center; }
 @keyframes pulse { 50% { opacity:.3; } }
+/* 演出 */
+.fx { position:fixed; inset:0; z-index:3; pointer-events:none; overflow:hidden; display:flex; align-items:center; justify-content:center; animation:fx-flash 2.4s forwards; }
+.fx.good { --tone:#c8871a; --wash:#ffd86655; }
+.fx.bad { --tone:#4a4f7a; --wash:#1b1e3a88; }
+.fx.info { --tone:#9d2f45; --wash:#ffffff44; }
+.fx .stamp { text-align:center; background:var(--card); border:5px solid var(--tone); border-radius:18px; padding:14px 28px; max-width:90vw; transform:rotate(-5deg); box-shadow:0 8px 30px #0005; animation:fx-stamp .45s cubic-bezier(.2,1.6,.4,1) both; }
+.fx.bad .stamp { animation:fx-stamp .45s ease-out both, fx-shake .5s .45s; }
+.fx .stamp b { display:block; font-size:clamp(36px, 11vw, 72px); line-height:1.2; color:var(--tone); }
+.fx .stamp span { display:block; font-weight:700; }
+.fx i { position:absolute; top:-48px; font-style:normal; color:var(--tone); animation:fx-fall 1.7s ease-in both; }
+.verdict { text-align:center; font-size:30px; font-weight:800; color:var(--accent); margin:4px 0; }
+@keyframes fx-flash { 0%,75% { background:var(--wash); opacity:1; } 100% { background:transparent; opacity:0; } }
+@keyframes fx-stamp { from { transform:scale(2.6) rotate(8deg); opacity:0; } to { transform:scale(1) rotate(-5deg); opacity:1; } }
+@keyframes fx-shake { 0%,100% { translate:0 0; } 20%,60% { translate:-12px 0; } 40%,80% { translate:12px 0; } }
+@keyframes fx-fall { to { transform:translateY(110vh) rotate(260deg); } }
+@media (prefers-reduced-motion: reduce) { .fx .stamp { animation:none !important; } .fx i { display:none; } }
+.fx.bad i { animation-name:fx-drip; }
+@keyframes fx-drip { to { transform:translateY(110vh); } }

@@ -224,3 +224,14 @@ test('2・3・4人の自動対戦を各1000ゲーム：必ず勝者が決まり�
     }
   }
 });
+test('演出用の結果と脱落者が記録される', () => {
+  const hit = setup(1, 4, 2);
+  act(hit, 'a', 1, 'b', 4);
+  assert.deepEqual([hit.last?.outcome, hit.last?.outIds], ['hit', ['b']]);
+  const miss = setup(1, 4, 2);
+  act(miss, 'a', 1, 'b', 8);
+  assert.deepEqual([miss.last?.outcome, miss.last?.outIds], ['miss', []]);
+  const lose = setup(3, 8, 2);
+  act(lose, 'a', 3, 'b');
+  assert.deepEqual([lose.last?.outcome, lose.last?.outIds], ['duel', ['a']]);
+});

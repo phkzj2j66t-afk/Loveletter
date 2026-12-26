@@ -3,7 +3,10 @@ import { CARDS, type Card } from './cards.ts';
 export type Player = { id: string; name: string; hand: Card[]; discards: Card[]; alive: boolean; protected: boolean };
 export type Result = { winnerIds: string[]; reason: 'last' | 'deck'; hands: { id: string; card: Card }[] };
 /** 直前に出されたカード。全員に公開してよい情報だけを持つ */
-export type Play = { seq: number; actorId: string; card: Card; targetId?: string; guess?: Card; lines: string[] };
+export type Play = { seq: number; actorId: string; card: Card; targetId?: string; guess?: Card; lines: string[];
+  /** 演出用：効果の結果と、この手で脱落した人 */
+  outcome: Outcome; outIds: string[] };
+export type Outcome = 'hit' | 'miss' | 'duel' | 'tie' | 'peek' | 'protect' | 'redraw' | 'swap' | 'princess' | 'none';
 export type Game = {
   last: Play | null;
   /** 出すと決めて公開したが、まだ効果を解決していないカード */
@@ -138,28 +141,39 @@ export function play(game: Game, actorId: string, action: Action): PlayResult {
   actor.discards.push(card);
   const reveals: Reveal[] = [];
   const logStart = game.log.length;
+  const aliveBefore = game.players.filter((p) => p.alive).map((p) => p.id);
+  let outcome: Outcome = 'none';
   const name = CARDS[card].name;
   game.log.push(`${actor.name}が${name}を出した${target ? `（対象：${target.name}）` : ''}`);
   if (needsTarget(card) && !target) game.log.push('対象がいないため効果なし');
 
-  if (card === 8) eliminate(game, actor, '姫を出した');
-  else if (card === 4) actor.protected = true;
+  if (card === 8) {
+    outcome = 'princess';
+    eliminate(game, actor, '姫を出した');
+  } else if (card === 4) {
+    outcome = 'protect';
+    actor.protected = true;
+  }
   else if (target) {
     if (card === 1) {
       const hit = target.hand[0] === guess;
+      outcome = hit ? 'hit' : 'miss';
       game.log.push(`宣言は${CARDS[guess!].name}：${hit ? '当たり' : 'はずれ'}`);
       if (hit) eliminate(game, target, '兵士に当てられた');
     } else if (card === 2) {
+      outcome = 'peek';
       reveals.push({ to: actor.id, ownerId: target.id, card: target.hand[0]! });
     } else if (card === 3) {
       const mine = actor.hand[0]!;
       const theirs = target.hand[0]!;
+      outcome = mine === theirs ? 'tie' : 'duel';
       reveals.push({ to: actor.id, ownerId: target.id, card: theirs }, { to: target.id, ownerId: actor.id, card: mine });
       if (mine > theirs) eliminate(game, target, '騎士の勝負に負けた');
       else if (theirs > mine) eliminate(game, actor, '騎士の勝負に負けた');
       else game.log.push('騎士の勝負は引き分け');
     } else if (card === 5) {
       const thrown = target.hand[0]!;
+      outcome = thrown === 8 ? 'princess' : 'redraw';
       if (thrown === 8) eliminate(game, target, '姫を捨てた');
       else {
         target.hand = [];
@@ -173,12 +187,14 @@ export function play(game: Game, actorId: string, action: Action): PlayResult {
         target.hand.push(next);
       }
     } else if (card === 6) {
+      outcome = 'swap';
       [actor.hand, target.hand] = [target.hand, actor.hand];
       reveals.push({ to: actor.id, ownerId: actor.id, card: actor.hand[0]! }, { to: target.id, ownerId: target.id, card: target.hand[0]! });
     }
   }
   if (!finishIfOver(game)) advance(game);
-  game.last = { seq: game.version, actorId, card, targetId: target?.id, guess: card === 1 && target ? guess : undefined, lines: game.log.slice(logStart) };
+  game.last = { seq: game.version, actorId, card, targetId: target?.id, guess: card === 1 && target ? guess : undefined, lines: game.log.slice(logStart),
+    outcome, outIds: aliveBefore.filter((id) => !game.players.find((p) => p.id === id)!.alive) };
   return { ok: true, reveals };
 }
 

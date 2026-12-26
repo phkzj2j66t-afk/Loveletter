@@ -1,6 +1,7 @@
 import { CARDS, type Card } from '../shared/cards.ts';
 import type { View } from '../shared/rules.ts';
 import { art } from './art.ts';
+import { playFx, resetFx, type Tone } from './fx.ts';
 import { MAX_PLAYERS, TOKENS_TO_WIN, type Match } from '../shared/match.ts';
 
 type ClientView = View & { responseRemainingMs: number | null; match: Match };
@@ -81,6 +82,7 @@ function reset() {
   me = '';
   room = view = pick = reveal = null;
   seenPlay = shownPlay = stageVersion = seenReveal = 0;
+  resetFx();
   render();
 }
 
@@ -118,6 +120,7 @@ function connect(playerId: string) {
     room = data;
     if (!data.started) {
       view = pick = reveal = null;
+      resetFx();
       seenPlay = shownPlay = stageVersion = seenReveal = 0;
     }
     render();
@@ -188,7 +191,7 @@ function lobby(r: RoomState) {
     h('h2', {}, `参加者 ${n}/${MAX_PLAYERS}`),
     ...r.players.map((p) => h('div', { class: 'panel member' },
       p.name + (p.id === r.hostId ? '（作成者）' : ''), !p.connected && ' ⚠ 接続が切れています')),
-    n >= 2 && h('p', {}, `${n}人の場合、トークンを${TOKENS_TO_WIN[n]}個集めた人が勝ちです`),
+    n >= 2 && h('p', {}, `${n}人の場合、勝ち数が${TOKENS_TO_WIN[n]}になった人がゲームの勝ちです`),
     r.hostId === me
       ? h('button', { class: 'primary', id: 'start', disabled: n < 2, onclick: () => post('start') }, '開始する')
       : h('p', {}, '作成者の開始を待っています'),
@@ -200,7 +203,7 @@ const nameOf = (id: string) => view!.players.find((p) => p.id === id)?.name ?? '
 const label = (c: Card) => `${c} ${CARDS[c].name}`;
 const picture = (c: Card) => art(c, CARDS[c].name);
 
-const hearts = (v: ClientView, id: string) => `♥ ${v.match.tokens[id]}/${v.match.target}`;
+const hearts = (v: ClientView, id: string) => `勝ち数 ${v.match.tokens[id]}/${v.match.target}`;
 const offline = (id: string) => room!.players.some((p) => p.id === id && !p.connected);
 
 function table(v: ClientView) {
@@ -329,6 +332,37 @@ function challengeSheet(v: View) {
   );
 }
 
+/** 効果の結果を、見ている人の立場に合わせた言葉にする */
+function verdict(v: View): { tone: Tone; title: string; sub: string } {
+  const last = v.last!;
+  if (last.outIds.includes(me)) return { tone: 'bad', title: last.outcome === 'hit' ? '当てられた！' : '脱落…', sub: 'このラウンドから脱落' };
+  const out = last.outIds.map((id) => `${nameOf(id)}さん`).join('と');
+  if (out) {
+    const title = last.outcome === 'hit' ? '当たり！' : last.outcome === 'duel' ? '勝負あり！' : '脱落！';
+    return { tone: 'good', title, sub: `${out}が脱落` };
+  }
+  const words: Record<string, [Tone, string, string]> = {
+    miss: [last.targetId === me ? 'good' : 'info', 'はずれ！', '脱落者なし'],
+    tie: ['info', '引き分け', '手札の強さが同じ'],
+    peek: ['info', 'のぞき見！', '手札が確認された'],
+    protect: ['info', 'ガード！', '次の手番まで効果を受けない'],
+    redraw: ['info', '引き直し！', '手札を捨てて新しく引いた'],
+    swap: ['info', '交換！', '手札が入れ替わった'],
+  };
+  const [tone, title, sub] = words[last.outcome] ?? (['info', '効果なし', ''] as [Tone, string, string]);
+  return { tone, title, sub };
+}
+
+function celebrate(v: ClientView) {
+  const champions = v.match.winnerIds;
+  const winners = champions.length ? champions : v.result!.winnerIds;
+  const won = winners.includes(me);
+  const names = winners.map((id) => `${nameOf(id)}さん`).join('と');
+  const title = champions.length ? (won ? '優勝！' : 'ゲーム終了') : won ? '勝利！' : '敗北…';
+  const sub = won ? (champions.length ? 'おめでとう！' : '勝ち数 +1') : `${names}の勝ち`;
+  playFx(`${champions.length ? 'match' : 'round'}-${v.match.round}`, won ? 'good' : 'bad', title, sub, champions.length ? 60 : 24);
+}
+
 /** 第4段階：少し間を置いて結果を明かす */
 function playedSheet(v: View) {
   const last = v.last!;
@@ -346,6 +380,7 @@ function playedSheet(v: View) {
     !!last.guess && h('p', { class: 'choice' }, `宣言：「${CARDS[last.guess].name}」`),
     !open && h('p', { class: 'waiting code' }, '…'),
     open && h('h2', {}, '結果'),
+    open && h('p', { class: 'verdict' }, verdict(v).title),
     open && h('div', { class: 'panel' }, ...resultLines(v).map((line) => h('div', {}, line))),
     open && h('button', { class: 'primary', id: 'close-played', onclick: () => { seenPlay = last.seq; render(); } }, '確認した'),
   );
@@ -393,6 +428,13 @@ function render() {
   const unseen = view.last && view.last.seq > seenPlay;
   const overlay = view.pending?.targetId ? challengeSheet(view) : unseen ? playedSheet(view) : reveal ? revealSheet(reveal) : view.result ? resultSheet(view) : pick && !view.pending ? commitSheet(view, pick.card) : null;
   show([...table(view), overlay]);
+  // 演出は、該当する画面が出たときに一度だけ
+  if (!view.pending?.targetId && unseen) {
+    if (Date.now() >= revealAt) {
+      const { tone, title, sub } = verdict(view);
+      playFx(`play-${view.last!.seq}`, tone, title, sub);
+    }
+  } else if (!reveal && view.result) celebrate(view);
   if (view.pending && !overlay && stageVersion !== view.version) {
     stageVersion = view.version;
     window.scrollTo(0, 0);
