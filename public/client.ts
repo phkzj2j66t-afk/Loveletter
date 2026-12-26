@@ -225,8 +225,9 @@ function table(v: ClientView) {
     v.last && !v.pending && h('div', { class: 'panel field', id: 'field' },
       picture(v.last.card),
       h('div', {},
-        h('b', {}, `場：${v.last.actorId === me ? 'あなた' : nameOf(v.last.actorId)}が出した ${label(v.last.card)}`),
-        ...v.last.lines.slice(1).map((line) => h('div', {}, line)))),
+        h('div', {}, `場（${v.last.actorId === me ? 'あなた' : nameOf(v.last.actorId)}）`),
+        h('b', {}, label(v.last.card)),
+        h('div', { class: 'turn' }, verdict(v).title))),
     h('h2', {}, 'あなたの手札'),
     h('div', { class: 'hand' },
       ...v.yourHand.map((c) =>
@@ -335,22 +336,22 @@ function challengeSheet(v: View) {
 /** 効果の結果を、見ている人の立場に合わせた言葉にする */
 function verdict(v: View): { tone: Tone; title: string; sub: string } {
   const last = v.last!;
-  if (last.outIds.includes(me)) return { tone: 'bad', title: last.outcome === 'hit' ? '当てられた！' : '脱落…', sub: 'このラウンドから脱落' };
+  if (last.outIds.includes(me)) return { tone: 'bad', title: last.outcome === 'hit' ? '当てられた！' : '脱落…', sub: '' };
   const out = last.outIds.map((id) => `${nameOf(id)}さん`).join('と');
   if (out) {
     const title = last.outcome === 'hit' ? '当たり！' : last.outcome === 'duel' ? '勝負あり！' : '脱落！';
-    return { tone: 'good', title, sub: `${out}が脱落` };
+    return { tone: 'good', title, sub: `脱落：${out}` };
   }
-  const words: Record<string, [Tone, string, string]> = {
-    miss: [last.targetId === me ? 'good' : 'info', 'はずれ！', '脱落者なし'],
-    tie: ['info', '引き分け', '手札の強さが同じ'],
-    peek: ['info', 'のぞき見！', '手札が確認された'],
-    protect: ['info', 'ガード！', '次の手番まで効果を受けない'],
-    redraw: ['info', '引き直し！', '手札を捨てて新しく引いた'],
-    swap: ['info', '交換！', '手札が入れ替わった'],
+  const words: Record<string, [Tone, string]> = {
+    miss: [last.targetId === me ? 'good' : 'info', 'はずれ！'],
+    tie: ['info', '引き分け'],
+    peek: ['info', 'のぞき見！'],
+    protect: ['info', 'ガード！'],
+    redraw: ['info', '引き直し！'],
+    swap: ['info', '交換！'],
   };
-  const [tone, title, sub] = words[last.outcome] ?? (['info', '効果なし', ''] as [Tone, string, string]);
-  return { tone, title, sub };
+  const [tone, title] = words[last.outcome] ?? (['info', '効果なし'] as [Tone, string]);
+  return { tone, title, sub: '' };
 }
 
 function celebrate(v: ClientView) {
@@ -381,21 +382,11 @@ function playedSheet(v: View) {
     !open && h('p', { class: 'waiting code' }, '…'),
     open && h('h2', {}, '結果'),
     open && h('p', { class: 'verdict' }, verdict(v).title),
-    open && h('div', { class: 'panel' }, ...resultLines(v).map((line) => h('div', {}, line))),
+    open && !!verdict(v).sub && h('p', { class: 'choice' }, verdict(v).sub),
     open && h('button', { class: 'primary', id: 'close-played', onclick: () => { seenPlay = last.seq; render(); } }, '確認した'),
   );
   if (!open) el.classList.add('solid'); // 後ろの盤面から結果が分からないように隠す
   return el;
-}
-
-function resultLines(v: View): string[] {
-  const last = v.last!;
-  const lines = last.lines.slice(1);
-  if (lines.length) return lines;
-  if (last.card === 2) return ['手札を確認しました'];
-  if (last.card === 4) return ['次の手番まで保護されます'];
-  if (last.card === 6) return ['手札を交換しました'];
-  return ['何も起こりませんでした'];
 }
 
 function resultSheet(v: ClientView) {
@@ -411,7 +402,6 @@ function resultSheet(v: ClientView) {
     h('p', {}, result.reason === 'deck' ? '山札がなくなりました' : '残りが1人になりました'),
     ...result.hands.map((x) => h('div', { class: 'panel' }, `${nameOf(x.id)}：${label(x.card)}`)),
     h('div', { class: 'panel' }, ...v.players.map((p) => h('div', {}, `${p.name}　${hearts(v, p.id)}`))),
-    h('div', { class: 'panel log' }, ...v.log.slice(-4).map((line) => h('div', {}, line))),
     !host && h('p', {}, '作成者の操作を待っています'),
     host && !champions.length && h('button', { class: 'primary', id: 'next', onclick: () => post('next') }, '次のラウンド'),
     host && champions.length > 0 && h('button', { class: 'primary', id: 'rematch', onclick: () => post('rematch') }, 'もう一度'),
