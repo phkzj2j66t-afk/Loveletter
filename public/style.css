@@ -32,3 +32,9 @@ button[aria-pressed="true"] { outline:3px solid var(--accent); }
 .discards { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
 .mini { display:inline-flex; flex-direction:column; align-items:center; font-size:11px; }
 .mini .art { width:44px; }
+.stage { border:2px solid var(--accent); text-align:center; }
+.stage .chips { justify-content:center; }
+.sheet.solid { background:var(--bg); }
+.choice { font-size:20px; font-weight:700; text-align:center; margin:8px 0; }
+.waiting { color:var(--accent); animation:pulse 1.2s ease-in-out infinite; text-align:center; }
+@keyframes pulse { 50% { opacity:.3; } }

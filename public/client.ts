@@ -13,7 +13,11 @@ let view: View | null = null;
 let pick: Pick | null = null;
 let reveal: { ownerId: string; card: Card } | null = null;
 let source: EventSource | null = null;
-let seenPlay = 0; // 確認済みの「出されたカード」
+let seenPlay = 0; // 確認済みの結果
+let shownPlay = 0; // 発表を始めた結果
+let revealAt = 0; // 結果を明かす時刻
+let stageVersion = 0;
+const SUSPENSE_MS = 2000;
 let busy = false;
 let noticeTimer = 0;
 
@@ -57,7 +61,7 @@ function reset() {
   source = null;
   me = '';
   room = view = pick = reveal = null;
-  seenPlay = 0;
+  seenPlay = shownPlay = stageVersion = 0;
   render();
 }
 
@@ -70,7 +74,7 @@ function connect(playerId: string) {
     room = data;
     if (!data.started) {
       view = pick = reveal = null;
-      seenPlay = 0;
+      seenPlay = shownPlay = stageVersion = 0;
     }
     render();
   });
@@ -134,9 +138,10 @@ const label = (c: Card) => `${c} ${CARDS[c].name}`;
 const picture = (c: Card) => art(c, CARDS[c].name);
 
 function table(v: View) {
-  const mine = v.turnPlayerId === me && !v.result;
+  const mine = v.turnPlayerId === me && !v.result && !v.pending;
   return [
-    h('div', { class: 'turn', id: 'turn' }, v.result ? '終了' : mine ? 'あなたの手番です' : `${nameOf(v.turnPlayerId)}さんの手番です`),
+    h('div', { class: 'turn', id: 'turn' }, v.result ? '終了' : v.turnPlayerId === me ? 'あなたの手番です' : `${nameOf(v.turnPlayerId)}さんの手番です`),
+    v.pending && stage(v),
     h('div', {}, `山札の残り ${v.deckCount}枚`),
     ...v.players.map((p) =>
       h('div', { class: 'panel' },
@@ -145,7 +150,7 @@ function table(v: View) {
         h('div', { class: 'discards' }, '捨て札：', p.discards.length === 0 && 'なし',
           ...p.discards.map((d) => h('span', { class: 'mini' }, picture(d), label(d)))),
       )),
-    v.last && h('div', { class: 'panel field', id: 'field' },
+    v.last && !v.pending && h('div', { class: 'panel field', id: 'field' },
       picture(v.last.card),
       h('div', {},
         h('b', {}, `場：${v.last.actorId === me ? 'あなた' : nameOf(v.last.actorId)}が出した ${label(v.last.card)}`),
@@ -171,33 +176,53 @@ function chip(text: string, selected: boolean, onclick: () => void, attrs: Recor
   return h('button', { ...attrs, 'aria-pressed': String(selected), onclick }, text);
 }
 
-function actionSheet(v: View, p: Pick) {
-  // サーバー側 validTargets と同じ条件（最終判定はサーバー）
-  const needs = [1, 2, 3, 5, 6].includes(p.card);
-  const targets = needs ? v.players.filter((t) => t.alive && (t.id === me ? p.card === 5 : !t.protected)) : [];
-  if (targets.length === 1) p.targetId = targets[0]!.id;
-  const needGuess = p.card === 1 && targets.length > 0;
-  const ready = (targets.length === 0 || !!p.targetId) && (!needGuess || !!p.guess);
-  const submit = async () => {
-    reveal = null;
-    await post('play', { card: p.card, targetId: p.targetId, guess: p.guess, version: v.version });
-  };
+/** 第1段階：出すカードを決める */
+function commitSheet(v: View, card: Card) {
   return sheet(
-    h('h2', {}, `${label(p.card)}を出す`),
-    h('div', { class: 'big' }, picture(p.card)),
-    h('p', {}, CARDS[p.card].text),
-    p.card === 8 && h('p', { class: 'turn' }, '姫を出すと、あなたは脱落します'),
-    needs && targets.length === 0 && h('p', {}, '対象がいないため、効果なしで捨てます'),
+    h('h2', {}, `${label(card)}を出しますか？`),
+    h('div', { class: 'big' }, picture(card)),
+    h('p', {}, CARDS[card].text),
+    card === 8 && h('p', { class: 'turn' }, '姫を出すと、あなたは脱落します'),
+    h('p', {}, '決めるとカードが全員に公開され、取り消せません'),
+    h('button', { class: 'primary', id: 'commit', onclick: async () => { reveal = null; await post('declare', { card, version: v.version }); } }, 'このカードに決める'),
+    h('button', { class: 'sub', onclick: () => { pick = null; render(); } }, 'やめる'),
+  );
+}
+
+/** 第2段階：全員がカードと効果を見ている中で、対象と宣言を選ぶ。捨て札を見られるよう画面内に置く */
+function stage(v: View) {
+  const { actorId, card } = v.pending!;
+  const mine = actorId === me;
+  const head = [
+    h('h2', {}, mine ? `あなたは${CARDS[card].name}を出します` : `${nameOf(actorId)}さんが${CARDS[card].name}を出します！`),
+    h('div', { class: 'big' }, picture(card)),
+    h('p', {}, CARDS[card].text),
+  ];
+  if (!mine) {
+    return h('div', { class: 'panel stage', id: 'stage-watch' }, ...head,
+      h('p', { class: 'waiting' }, card === 1 ? '誰を指名し、何を宣言するか考えています…' : needsChoice(card) ? '誰を選ぶか考えています…' : '効果を使おうとしています…'));
+  }
+  const p = (pick ??= { card });
+  // サーバー側 validTargets と同じ条件（最終判定はサーバー）
+  const targets = needsChoice(card) ? v.players.filter((t) => t.alive && (t.id === me ? card === 5 : !t.protected)) : [];
+  if (targets.length === 1) p.targetId = targets[0]!.id;
+  const needGuess = card === 1 && targets.length > 0;
+  const ready = (targets.length === 0 || !!p.targetId) && (!needGuess || !!p.guess);
+  return h('div', { class: 'panel stage', id: 'stage-choose' }, ...head,
+    needsChoice(card) && targets.length === 0 && h('p', {}, '対象がいないため、効果はありません'),
     targets.length > 0 && h('div', {}, '対象'),
-    h('div', { class: 'chips' }, ...targets.map((t) =>
+    h('div', { class: 'chips targets' }, ...targets.map((t) =>
       chip(t.id === me ? '自分' : t.name, p.targetId === t.id, () => { p.targetId = t.id; render(); }))),
     needGuess && h('div', {}, '相手の手札を宣言'),
     needGuess && h('div', { class: 'chips' }, ...([2, 3, 4, 5, 6, 7, 8] as Card[]).map((c) =>
       chip(label(c), p.guess === c, () => { p.guess = c; render(); }, { 'data-guess': c }))),
-    h('button', { class: 'primary', id: 'confirm', disabled: !ready, onclick: submit }, '決定'),
-    h('button', { class: 'sub', onclick: () => { pick = null; render(); } }, 'やめる'),
+    h('button', { class: 'primary', id: 'confirm', disabled: !ready,
+      onclick: () => post('play', { card, targetId: p.targetId, guess: p.guess, version: v.version }) },
+      needsChoice(card) && targets.length > 0 ? 'これで決定' : '効果を使う'),
   );
 }
+
+const needsChoice = (card: Card) => [1, 2, 3, 5, 6].includes(card);
 
 function revealSheet(r: { ownerId: string; card: Card }) {
   return sheet(
@@ -208,17 +233,38 @@ function revealSheet(r: { ownerId: string; card: Card }) {
   );
 }
 
-/** 相手が出したカードを大きく見せる */
+/** 第3段階：何を選んだかを全員に見せ、少し間を置いて結果を明かす */
 function playedSheet(v: View) {
   const last = v.last!;
-  return sheet(
-    h('h2', { id: 'played' }, `${nameOf(last.actorId)}さんが出したカード`),
+  if (shownPlay !== last.seq) {
+    shownPlay = last.seq;
+    revealAt = Date.now() + SUSPENSE_MS;
+    window.setTimeout(render, SUSPENSE_MS + 30);
+  }
+  const open = Date.now() >= revealAt;
+  const who = (id: string) => (id === me ? 'あなた' : `${nameOf(id)}さん`);
+  const el = sheet(
+    h('h2', { id: 'played' }, `${who(last.actorId)}の${CARDS[last.card].name}`),
     h('div', { class: 'big' }, picture(last.card)),
-    h('p', { class: 'code' }, CARDS[last.card].name),
-    h('p', {}, CARDS[last.card].text),
-    h('div', { class: 'panel' }, ...last.lines.map((line) => h('div', {}, line))),
-    h('button', { class: 'primary', id: 'close-played', onclick: () => { seenPlay = last.seq; render(); } }, '確認した'),
+    !!last.targetId && h('p', { class: 'choice' }, `対象：${who(last.targetId)}`),
+    !!last.guess && h('p', { class: 'choice' }, `宣言：「${CARDS[last.guess].name}」`),
+    !open && h('p', { class: 'waiting code' }, '…'),
+    open && h('h2', {}, '結果'),
+    open && h('div', { class: 'panel' }, ...resultLines(v).map((line) => h('div', {}, line))),
+    open && h('button', { class: 'primary', id: 'close-played', onclick: () => { seenPlay = last.seq; render(); } }, '確認した'),
   );
+  if (!open) el.classList.add('solid'); // 後ろの盤面から結果が分からないように隠す
+  return el;
+}
+
+function resultLines(v: View): string[] {
+  const last = v.last!;
+  const lines = last.lines.slice(1);
+  if (lines.length) return lines;
+  if (last.card === 2) return ['手札を確認しました'];
+  if (last.card === 4) return ['次の手番まで保護されます'];
+  if (last.card === 6) return ['手札を交換しました'];
+  return ['何も起こりませんでした'];
 }
 
 function resultSheet(v: View) {
@@ -237,9 +283,13 @@ function resultSheet(v: View) {
 function render() {
   if (!room) return void app.replaceChildren(...home());
   if (!view) return void app.replaceChildren(...lobby(room));
-  const unseen = view.last && view.last.actorId !== me && view.last.seq > seenPlay;
-  const overlay = unseen ? playedSheet(view) : reveal ? revealSheet(reveal) : view.result ? resultSheet(view) : pick ? actionSheet(view, pick) : null;
+  const unseen = view.last && view.last.seq > seenPlay;
+  const overlay = unseen ? playedSheet(view) : reveal ? revealSheet(reveal) : view.result ? resultSheet(view) : pick && !view.pending ? commitSheet(view, pick.card) : null;
   app.replaceChildren(...[...table(view), overlay].filter((x): x is HTMLElement => !!x));
+  if (view.pending && !overlay && stageVersion !== view.version) {
+    stageVersion = view.version;
+    window.scrollTo(0, 0);
+  }
 }
 
 render();

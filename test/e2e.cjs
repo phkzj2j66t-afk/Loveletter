@@ -36,7 +36,8 @@ const fs = require('node:fs');
     await phone.screenshot({ path: `${shots}/2-lobby.png` });
 
     const rounds = Number(process.argv[2] ?? 20);
-    let shotSheet = false;
+    let shotStage = false;
+    let shotWait = false;
     let shotPlayed = false;
     let played = 0;
     await phone.tap('#start');
@@ -49,25 +50,41 @@ const fs = require('node:fs');
         let acted = false;
         for (const page of [phone, tablet]) {
           if (await page.$('#close-played')) {
-            if (!shotPlayed) { await page.screenshot({ path: `${shots}/6-played.png` }); shotPlayed = true; }
             await page.tap('#close-played'); played++; acted = true; continue;
           }
           if (await page.$('#close-reveal')) { await page.tap('#close-reveal'); acted = true; continue; }
           const cards = await page.$$('button.card:not([disabled])');
-          if (!cards.length || (await page.$('#result'))) continue;
-          const version = await page.locator('.log').first().textContent();
-          // 姫はなるべく出さない
-          const values = await Promise.all(cards.map((c) => c.getAttribute('data-card')));
-          let i = Math.floor(Math.random() * cards.length);
-          if (values[i] === '8') i = 1 - i;
-          await cards[i].tap();
-          const chips = page.locator('.sheet .chips').first().locator('button');
-          if (await chips.count()) await chips.first().tap();
-          const guesses = page.locator('[data-guess]');
-          if (await guesses.count()) await guesses.nth(Math.floor(Math.random() * 7)).tap();
-          if (!shotSheet && page === phone) { await page.screenshot({ path: `${shots}/4-action.png` }); shotSheet = true; }
-          await page.tap('#confirm');
-          await page.waitForFunction((v) => document.querySelector('.log')?.textContent !== v, version);
+          const other = page === phone ? tablet : phone;
+          if (cards.length && !(await page.$('#result'))) {
+            // 第1段階：カードを決める。姫はなるべく出さない
+            const values = await Promise.all(cards.map((c) => c.getAttribute('data-card')));
+            let i = Math.floor(Math.random() * cards.length);
+            if (values[i] === '8') i = 1 - i;
+            await cards[i].tap();
+            await page.tap('#commit');
+            await page.waitForSelector('#stage-choose');
+            // 相手には、前の結果を閉じれば公開されたカードが見える
+            if (await other.$('#close-played')) { await other.tap('#close-played'); played++; }
+            if (await other.$('#close-reveal')) await other.tap('#close-reveal');
+            await other.waitForSelector('#stage-watch');
+            if (!shotStage) {
+              await page.screenshot({ path: `${shots}/4-choose.png` });
+              await other.screenshot({ path: `${shots}/4-watch.png` });
+              shotStage = true;
+            }
+            // 第2段階：対象と宣言
+            const chips = page.locator('#stage-choose .targets button');
+            if (await chips.count()) await chips.first().tap();
+            const guesses = page.locator('[data-guess]');
+            if (await guesses.count()) await guesses.nth(Math.floor(Math.random() * 7)).tap();
+            await page.tap('#confirm');
+            // 第3段階：両者に発表。結果は間を置いてから出る
+            await Promise.all([page.waitForSelector('#played'), other.waitForSelector('#played')]);
+            assert.equal(await other.$('#close-played'), null, '結果が即座に表示されています');
+            if (!shotWait) { await other.screenshot({ path: `${shots}/5-suspense.png` }); shotWait = true; }
+            await Promise.all([page.waitForSelector('#close-played'), other.waitForSelector('#close-played')]);
+            if (!shotPlayed) { await other.screenshot({ path: `${shots}/6-played.png` }); shotPlayed = true; }
+          } else continue;
           acted = true;
         }
         if (!acted) await phone.waitForTimeout(50);

@@ -4,7 +4,7 @@ import { stripTypeScriptTypes } from 'node:module';
 import { networkInterfaces } from 'node:os';
 import { randomInt, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { createGame, play, viewFor, type Game } from './shared/rules.ts';
+import { createGame, declare, resolve, viewFor, type Game } from './shared/rules.ts';
 
 const MAX_PLAYERS = 2; // 第2周期で4人に拡張
 type Member = { id: string; name: string; stream: ServerResponse | null; timer: NodeJS.Timeout | null };
@@ -107,9 +107,13 @@ export function createApp(opts: { graceMs?: number } = {}) {
       if (room.game) return ng('すでに開始しています');
       if (room.members.length < 2) return ng('2人そろうと開始できます');
       room.game = createGame(room.members);
+    } else if (path === '/api/declare') {
+      if (!room.game) return ng('開始していません');
+      const result = declare(room.game, me.id, { card: body.card, version: body.version });
+      if (!result.ok) return ng(result.error);
     } else if (path === '/api/play') {
       if (!room.game) return ng('開始していません');
-      const result = play(room.game, me.id, {
+      const result = resolve(room.game, me.id, {
         card: body.card, targetId: body.targetId, guess: body.guess, version: body.version,
       });
       if (!result.ok) return ng(result.error);

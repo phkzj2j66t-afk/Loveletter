@@ -3,9 +3,11 @@ import { CARDS, type Card } from './cards.ts';
 export type Player = { id: string; name: string; hand: Card[]; discards: Card[]; alive: boolean; protected: boolean };
 export type Result = { winnerIds: string[]; reason: 'last' | 'deck'; hands: { id: string; card: Card }[] };
 /** 直前に出されたカード。全員に公開してよい情報だけを持つ */
-export type Play = { seq: number; actorId: string; card: Card; targetId?: string; lines: string[] };
+export type Play = { seq: number; actorId: string; card: Card; targetId?: string; guess?: Card; lines: string[] };
 export type Game = {
   last: Play | null;
+  /** 出すと決めて公開したが、まだ効果を解決していないカード */
+  pending: { actorId: string; card: Card } | null;
   players: Player[]; deck: Card[]; burned: Card | null; turn: number;
   version: number; log: string[]; result: Result | null;
 };
@@ -42,7 +44,7 @@ export function createGame(
   }));
   const game: Game = {
     players, deck, burned, turn: opts.first ?? Math.floor(rng() * seats.length),
-    version: 1, log: ['ラウンド開始'], result: null, last: null,
+    version: 1, log: ['ラウンド開始'], result: null, last: null, pending: null,
   };
   startTurn(game);
   return game;
@@ -121,6 +123,7 @@ export function play(game: Game, actorId: string, action: Action): PlayResult {
 
   // ここから先は状態を変更する
   game.version++;
+  game.pending = null;
   actor.hand.splice(index, 1);
   actor.discards.push(card);
   const reveals: Reveal[] = [];
@@ -165,8 +168,29 @@ export function play(game: Game, actorId: string, action: Action): PlayResult {
     }
   }
   if (!finishIfOver(game)) advance(game);
-  game.last = { seq: game.version, actorId, card, targetId: target?.id, lines: game.log.slice(logStart) };
+  game.last = { seq: game.version, actorId, card, targetId: target?.id, guess: card === 1 && target ? guess : undefined, lines: game.log.slice(logStart) };
   return { ok: true, reveals };
+}
+
+/** 第1段階：出すカードを決めて全員に公開する（取り消し不可） */
+export function declare(game: Game, actorId: string, action: { card: Card; version: number }): PlayResult {
+  const fail = (error: string): PlayResult => ({ ok: false, error });
+  if (game.result) return fail('ラウンドは終了しています');
+  const actor = game.players[game.turn]!;
+  if (actor.id !== actorId) return fail('あなたの手番ではありません');
+  if (action.version !== game.version) return fail('画面が古くなっています');
+  if (game.pending) return fail('出すカードは決定済みです');
+  if (!actor.hand.includes(action.card)) return fail('そのカードは手札にありません');
+  game.version++;
+  game.pending = { actorId, card: action.card };
+  game.log.push(`${actor.name}は${CARDS[action.card].name}を使うと決めた`);
+  return { ok: true, reveals: [] };
+}
+
+/** 第2段階：公開したカードの対象と宣言を決めて解決する */
+export function resolve(game: Game, actorId: string, action: Action): PlayResult {
+  if (game.pending?.card !== action.card) return { ok: false, error: '先に出すカードを決めてください' };
+  return play(game, actorId, action);
 }
 
 /** 本人に送ってよい情報だけを組み立てる */
@@ -182,6 +206,7 @@ export function viewFor(game: Game, viewerId: string) {
     log: [...game.log],
     result: game.result,
     last: game.last,
+    pending: game.pending,
   };
 }
 export type View = ReturnType<typeof viewFor>;
