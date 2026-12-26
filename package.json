@@ -1,0 +1,10 @@
+{
+  "name": "loveletter",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22.18" },
+  "scripts": {
+    "start": "node server.ts",
+    "test": "node --test test/rules.test.ts test/server.test.ts"
+  }
+}

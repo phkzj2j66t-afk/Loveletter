@@ -1,0 +1,146 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createGame, play, viewFor, fullDeck, validTargets, type Game } from '../shared/rules.ts';
+import type { Card } from '../shared/cards.ts';
+
+const seats = [{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }];
+/** Aが a と drawn を持ち、Bが b を持つ局面。rest は以降に引く順。 */
+function setup(a: Card, b: Card, drawn: Card, rest: Card[] = [1, 1, 1], burned: Card = 1): Game {
+  return createGame(seats, { first: 0, deck: [...[...rest].reverse(), drawn, b, a, burned] });
+}
+const act = (g: Game, id: string, card: Card, targetId?: string, guess?: Card) =>
+  play(g, id, { card, targetId, guess, version: g.version });
+const [A, B] = [0, 1];
+
+test('山札は16枚で内訳が正しい', () => {
+  const d = fullDeck();
+  assert.equal(d.length, 16);
+  assert.deepEqual([1, 2, 3, 4, 5, 6, 7, 8].map((c) => d.filter((x) => x === c).length), [5, 2, 2, 2, 2, 1, 1, 1]);
+});
+test('兵士：当たると脱落し、勝敗が決まる', () => {
+  const g = setup(1, 4, 2);
+  assert.ok(act(g, 'a', 1, 'b', 4).ok);
+  assert.equal(g.players[B]!.alive, false);
+  assert.deepEqual(g.result?.winnerIds, ['a']);
+});
+test('兵士：はずれは続行、兵士は宣言できない', () => {
+  const g = setup(1, 4, 2);
+  assert.equal(act(g, 'a', 1, 'b', 1).ok, false);
+  assert.ok(act(g, 'a', 1, 'b', 8).ok);
+  assert.equal(g.players[B]!.alive, true);
+  assert.equal(g.turn, B);
+});
+test('道化：本人だけが相手の手札を知る', () => {
+  const g = setup(2, 8, 1);
+  const r = act(g, 'a', 2, 'b');
+  assert.deepEqual(r.ok && r.reveals, [{ to: 'a', ownerId: 'b', card: 8 }]);
+});
+test('騎士：弱い方が脱落', () => {
+  const g = setup(3, 2, 6);
+  act(g, 'a', 3, 'b');
+  assert.deepEqual(g.result?.winnerIds, ['a']);
+  const lose = setup(3, 8, 2);
+  act(lose, 'a', 3, 'b');
+  assert.deepEqual(lose.result?.winnerIds, ['b']);
+});
+test('騎士：同じ強さなら両者残る', () => {
+  const g = setup(3, 4, 4);
+  act(g, 'a', 3, 'b');
+  assert.ok(g.players.every((p) => p.alive));
+});
+test('僧侶：次の自分の手番まで対象にならない', () => {
+  const g = setup(4, 1, 1, [2, 5, 1]);
+  act(g, 'a', 4);
+  assert.deepEqual(validTargets(g, 'b', 1), []);
+  assert.equal(act(g, 'b', 1, 'a', 2).ok, false);
+  assert.ok(act(g, 'b', 1).ok); // 効果なしで捨てる
+  assert.equal(g.players[A]!.protected, false);
+});
+test('魔術師：相手が引き直す', () => {
+  const g = setup(5, 2, 1, [6, 3]);
+  act(g, 'a', 5, 'b');
+  assert.deepEqual(g.players[B]!.discards, [2]);
+  assert.ok(g.players[B]!.hand.includes(6));
+});
+test('魔術師：姫を捨てさせると脱落', () => {
+  const g = setup(5, 8, 1);
+  act(g, 'a', 5, 'b');
+  assert.deepEqual(g.result?.winnerIds, ['a']);
+});
+test('魔術師：山札がなければ除外札を引く', () => {
+  const g = setup(5, 2, 1, [], 8);
+  act(g, 'a', 5, 'b');
+  assert.deepEqual(g.result?.hands, [{ id: 'a', card: 1 }, { id: 'b', card: 8 }]);
+});
+test('魔術師：相手が保護中なら自分が対象', () => {
+  const g = setup(4, 5, 1, [2, 1, 1]);
+  act(g, 'a', 4);
+  assert.deepEqual(validTargets(g, 'b', 5), ['b']);
+  assert.equal(act(g, 'b', 5).ok, false);
+});
+test('将軍：手札を交換する', () => {
+  const g = setup(6, 8, 2);
+  act(g, 'a', 6, 'b');
+  assert.deepEqual(g.players[A]!.hand, [8]);
+  assert.ok(g.players[B]!.hand.includes(2));
+});
+test('大臣：引いて合計12以上なら脱落', () => {
+  assert.deepEqual(setup(7, 1, 5).result?.winnerIds, ['b']);
+  assert.equal(setup(5, 1, 7).players[A]!.alive, false);
+  assert.equal(setup(7, 1, 4).players[A]!.alive, true);
+});
+test('姫：出すと脱落', () => {
+  const g = setup(8, 1, 2);
+  act(g, 'a', 8);
+  assert.deepEqual(g.result?.winnerIds, ['b']);
+});
+test('山札切れ：強い手札が勝つ', () => {
+  const g = setup(4, 6, 2, []);
+  act(g, 'a', 2, 'b');
+  assert.deepEqual(g.result?.winnerIds, ['b']);
+});
+test('山札切れ：同点は捨て札の合計、それも同じなら引き分け', () => {
+  const g = setup(3, 3, 4, []);
+  act(g, 'a', 4);
+  assert.deepEqual(g.result?.winnerIds, ['a']);
+  const d = setup(3, 3, 2, []);
+  d.players[B]!.discards.push(2);
+  act(d, 'a', 2, 'b');
+  assert.deepEqual(d.result?.winnerIds, ['a', 'b']);
+});
+test('不正操作は拒否し、状態を変えない', () => {
+  const g = setup(1, 4, 2);
+  const before = JSON.stringify(g);
+  const bad = [
+    act(g, 'b', 4), act(g, 'a', 8), act(g, 'a', 1, 'a', 4), act(g, 'a', 1, 'x', 4),
+    act(g, 'a', 1, undefined, 4), act(g, 'a', 2), act(g, 'a', 1, 'b'),
+    play(g, 'a', { card: 1, targetId: 'b', guess: 4, version: g.version - 1 }),
+  ];
+  assert.ok(bad.every((r) => !r.ok));
+  assert.equal(JSON.stringify(g), before);
+});
+test('各自への表示に相手の手札と山札の中身がない', () => {
+  const v = viewFor(setup(2, 8, 1), 'a');
+  assert.deepEqual(v.yourHand, [2, 1]);
+  assert.ok(v.players.every((p) => !('hand' in p)));
+  assert.ok(!('deck' in v) && !('burned' in v));
+});
+test('ランダム対戦20000回が必ず終了し、カードは常に16枚', () => {
+  let seed = 1;
+  const rng = () => ((seed = (seed * 48271) % 2147483647) - 1) / 2147483646;
+  const pickOne = <T>(a: T[]) => a[Math.floor(rng() * a.length)]!;
+  for (let i = 0; i < 20000; i++) {
+    const g = createGame(seats, { rng });
+    for (let n = 0; !g.result; n++) {
+      assert.ok(n < 20);
+      const p = g.players[g.turn]!;
+      const card = pickOne(p.hand);
+      const targets = validTargets(g, p.id, card);
+      const r = act(g, p.id, card, targets.length ? pickOne(targets) : undefined,
+        card === 1 && targets.length ? pickOne<Card>([2, 3, 4, 5, 6, 7, 8]) : undefined);
+      assert.ok(r.ok, JSON.stringify(r));
+      const total = g.deck.length + (g.burned ? 1 : 0) + g.players.reduce((s, q) => s + q.hand.length + q.discards.length, 0);
+      assert.equal(total, 16);
+    }
+  }
+});
