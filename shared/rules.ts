@@ -5,8 +5,10 @@ export type Result = { winnerIds: string[]; reason: 'last' | 'deck'; hands: { id
 /** 直前に出されたカード。全員に公開してよい情報だけを持つ */
 export type Play = { seq: number; actorId: string; card: Card; targetId?: string; guess?: Card; lines: string[];
   /** 演出用：効果の結果と、この手で脱落した人 */
-  outcome: Outcome; outIds: string[] };
-export type Outcome = 'hit' | 'miss' | 'duel' | 'tie' | 'peek' | 'protect' | 'redraw' | 'swap' | 'princess' | 'none';
+  outcome: Outcome; outIds: string[];
+  /** 大臣で脱落したときの手札 */
+  bust?: [Card, Card] };
+export type Outcome = 'hit' | 'miss' | 'duel' | 'tie' | 'peek' | 'protect' | 'redraw' | 'swap' | 'princess' | 'minister' | 'none';
 export type Game = {
   last: Play | null;
   /** 出すと決めて公開したが、まだ効果を解決していないカード */
@@ -90,20 +92,39 @@ function finishIfOver(game: Game): boolean {
   return true;
 }
 
+/** 手番の開始。カードは本人が draw() で引く */
 function startTurn(game: Game): void {
-  const p = game.players[game.turn]!;
-  p.protected = false;
-  p.hand.push(game.deck.pop()!);
-  if (p.hand.includes(7) && p.hand[0]! + p.hand[1]! >= 12) {
-    eliminate(game, p, '大臣で手札の合計が12以上');
-    if (!finishIfOver(game)) advance(game);
-  }
+  game.players[game.turn]!.protected = false;
 }
 
 function advance(game: Game): void {
   do game.turn = (game.turn + 1) % game.players.length;
   while (!game.players[game.turn]!.alive);
   startTurn(game);
+}
+
+/** 手番の最初に山札から1枚引く。大臣の条件を満たした場合はここで脱落する */
+export function draw(game: Game, actorId: string, version: number): PlayResult {
+  const fail = (error: string): PlayResult => ({ ok: false, error });
+  if (game.result) return fail('ラウンドは終了しています');
+  const actor = game.players[game.turn]!;
+  if (actor.id !== actorId) return fail('あなたの手番ではありません');
+  if (version !== game.version) return fail('画面が古くなっています');
+  if (actor.hand.length !== 1) return fail('カードは引き終わっています');
+  game.version++;
+  actor.hand.push(game.deck.pop()!);
+  game.log.push(`${actor.name}が山札から1枚引いた`);
+  const [x, y] = actor.hand as [Card, Card];
+  if (actor.hand.includes(7) && x + y >= 12) {
+    const logStart = game.log.length;
+    eliminate(game, actor, '大臣で手札の合計が12以上');
+    if (!finishIfOver(game)) advance(game);
+    game.last = {
+      seq: game.version, actorId, card: 7, lines: game.log.slice(logStart),
+      outcome: 'minister', outIds: [actorId], bust: [x, y],
+    };
+  }
+  return { ok: true, reveals: [] };
 }
 
 /** 状態を変えずに操作の正しさだけを調べる。問題があれば理由を返す */
@@ -113,6 +134,7 @@ function check(game: Game, actorId: string, action: Action): string | null {
   if (actor.id !== actorId) return 'あなたの手番ではありません';
   if (action.version !== game.version) return '画面が古くなっています';
   const { card, targetId, guess } = action;
+  if (actor.hand.length !== 2) return 'まず山札から引いてください';
   if (!actor.hand.includes(card)) return 'そのカードは手札にありません';
   const targets = validTargets(game, actorId, card);
   if (targets.length > 0 ? !targets.includes(targetId ?? '') : targetId !== undefined) {
@@ -206,6 +228,7 @@ export function declare(game: Game, actorId: string, action: { card: Card; versi
   if (actor.id !== actorId) return fail('あなたの手番ではありません');
   if (action.version !== game.version) return fail('画面が古くなっています');
   if (game.pending) return fail('出すカードは決定済みです');
+  if (actor.hand.length !== 2) return fail('まず山札から引いてください');
   if (!actor.hand.includes(action.card)) return fail('そのカードは手札にありません');
   game.version++;
   game.pending = { actorId, card: action.card };
@@ -241,6 +264,7 @@ export function viewFor(game: Game, viewerId: string) {
     version: game.version,
     turnPlayerId: game.players[game.turn]!.id,
     deckCount: game.deck.length,
+    hasDrawn: game.players[game.turn]!.hand.length === 2,
     yourHand: [...(game.players.find((p) => p.id === viewerId)?.hand ?? [])],
     players: game.players.map((p) => ({
       id: p.id, name: p.name, alive: p.alive, protected: p.protected, discards: [...p.discards],

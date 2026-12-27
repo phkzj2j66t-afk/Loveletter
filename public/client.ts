@@ -22,6 +22,7 @@ let seenPlay = 0; // 確認済みの結果
 let shownPlay = 0; // 発表を始めた結果
 let revealAt = 0; // 結果を明かす時刻
 let stageVersion = 0;
+let drewCard = false; // 引いたカードをめくる演出用
 let info: 'cards' | 'log' | null = null;
 let infoVersion = 0;
 let respondBy = 0; // 指名された側の持ち時間の終わり
@@ -210,12 +211,15 @@ const hearts = (v: ClientView, id: string) => `勝ち数 ${v.match.tokens[id]}/$
 const offline = (id: string) => room!.players.some((p) => p.id === id && !p.connected);
 
 function table(v: ClientView) {
-  const mine = v.turnPlayerId === me && !v.result && !v.pending;
+  const mine = v.turnPlayerId === me && !v.result && !v.pending && v.hasDrawn;
+  const canDraw = v.turnPlayerId === me && !v.result && !v.hasDrawn;
   const myTurn = v.turnPlayerId === me && !v.result;
   return h('div', { class: 'table' },
     h('div', { class: 't-top' },
       h('div', { class: 'info' }, `第${v.match.round}ラウンド　山札の残り ${v.deckCount}枚`),
-      h('div', { class: myTurn ? 'turnbar mine' : 'turnbar', id: 'turn' }, v.result ? '終了' : myTurn ? 'あなたの手番です' : `${nameOf(v.turnPlayerId)}さんの手番です`),
+      h('div', { class: myTurn ? 'turnbar mine' : 'turnbar', id: 'turn' }, v.result ? '終了'
+        : myTurn ? (canDraw ? 'あなたの手番です。山札から引いてください' : 'あなたの手番です')
+        : `${nameOf(v.turnPlayerId)}さんの手番です（${v.hasDrawn ? 'カードを引いて考えています…' : '山札から引くのを待っています'}）`),
       v.pending && !v.pending.targetId && stage(v)),
     h('div', { class: 't-board' },
       ...v.players.map((p) =>
@@ -238,7 +242,10 @@ function table(v: ClientView) {
           h('button', { class: 'card', 'data-card': c, disabled: !mine, onclick: () => { pick = { card: c }; render(); } },
             picture(c),
             h('b', {}, label(c)),
-            h('small', {}, CARDS[c].text))))),
+            h('small', {}, CARDS[c].text))),
+        canDraw && h('button', { class: 'card deck', id: 'draw', onclick: () => { drewCard = true; post('draw', { version: v.version }); } },
+          h('b', {}, '山札から引く'),
+          h('small', {}, `残り ${v.deckCount}枚`)))),
     h('div', { class: 't-foot' }, !v.result && leaveButton()),
   );
 }
@@ -389,6 +396,7 @@ function verdict(v: View): { tone: Tone; title: string; sub: string } {
     return { tone: 'good', title, sub: `脱落：${out}` };
   }
   const words: Record<string, [Tone, string]> = {
+    minister: ['info', '脱落！'],
     miss: [last.targetId === me ? 'good' : 'info', 'はずれ！'],
     tie: ['info', '引き分け'],
     peek: ['info', 'のぞき見！'],
@@ -415,14 +423,19 @@ function playedSheet(v: View) {
   const last = v.last!;
   if (shownPlay !== last.seq) {
     shownPlay = last.seq;
+    document.querySelector('.fx')?.remove(); // 前の手の演出が重ならないようにする
     revealAt = Date.now() + SUSPENSE_MS;
     window.setTimeout(render, SUSPENSE_MS + 30);
   }
   const open = Date.now() >= revealAt;
   const who = (id: string) => (id === me ? 'あなた' : `${nameOf(id)}さん`);
   const el = sheet(
-    h('h2', { id: 'played' }, `${who(last.actorId)}の${CARDS[last.card].name}`),
-    h('div', { class: 'big' }, picture(last.card)),
+    h('h2', { id: 'played' }, last.bust ? `${who(last.actorId)}がカードを引くと…` : `${who(last.actorId)}の${CARDS[last.card].name}`),
+    last.bust
+      ? h('div', { id: 'bust' },
+        h('div', { class: 'pair' }, ...last.bust.map((b) => h('div', {}, picture(b), h('b', {}, label(b))))),
+        h('p', { class: 'choice' }, `大臣：合計 ${last.bust[0] + last.bust[1]}（12以上）`))
+      : h('div', { class: 'big' }, picture(last.card)),
     !!last.targetId && h('p', { class: 'choice' }, `対象：${who(last.targetId)}`),
     !!last.guess && h('p', { class: 'choice' }, `宣言：「${CARDS[last.guess].name}」`),
     !open && h('p', { class: 'waiting code' }, '…'),
@@ -472,6 +485,12 @@ function render() {
   const overlay = view.pending?.targetId ? challengeSheet(view) : unseen ? playedSheet(view) : reveal ? revealSheet(reveal) : view.result ? resultSheet(view) : pick && !view.pending ? commitSheet(view, pick.card) : null;
   show([table(view), overlay]);
   toolbar(!!overlay?.classList.contains('solid'));
+  if (drewCard && view.hasDrawn && view.yourHand.length === 2) {
+    drewCard = false;
+    app.querySelector('.hand button.card:last-of-type')?.animate(
+      [{ transform: 'translateY(-120px) rotateY(90deg)', opacity: 0 }, { transform: 'none', opacity: 1 }],
+      { duration: 500, easing: 'ease-out' });
+  }
   // 開いている一覧は、状況が進んだときだけ作り直す
   if (info && infoVersion !== view.version) openInfo(info);
   infoVersion = view.version;

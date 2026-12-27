@@ -1,16 +1,25 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createGame, play, declare, choose, respond, viewFor, fullDeck, validTargets, type Game } from '../shared/rules.ts';
+import { createGame, play, declare, draw, choose, respond, viewFor, fullDeck, validTargets, type Game } from '../shared/rules.ts';
 import type { Card } from '../shared/cards.ts';
 import { newMatch, award } from '../shared/match.ts';
 
 const seats = [{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }];
 /** Aが a と drawn を持ち、Bが b を持つ局面。rest は以降に引く順。 */
 function setup(a: Card, b: Card, drawn: Card, rest: Card[] = [1, 1, 1], burned: Card = 1): Game {
-  return createGame(seats, { first: 0, deck: [...[...rest].reverse(), drawn, b, a, burned] });
+  const g = createGame(seats, { first: 0, deck: [...[...rest].reverse(), drawn, b, a, burned] });
+  assert.ok(draw(g, 'a', g.version).ok);
+  return g;
 }
-const act = (g: Game, id: string, card: Card, targetId?: string, guess?: Card) =>
-  play(g, id, { card, targetId, guess, version: g.version });
+/** 手番の人がまだ引いていなければ、引いてから出す */
+const drawIfNeeded = (g: Game, id: string) => {
+  const p = g.players[g.turn]!;
+  if (!g.result && p.id === id && p.hand.length === 1) assert.ok(draw(g, id, g.version).ok);
+};
+const act = (g: Game, id: string, card: Card, targetId?: string, guess?: Card) => {
+  drawIfNeeded(g, id);
+  return play(g, id, { card, targetId, guess, version: g.version });
+};
 const [A, B] = [0, 1];
 
 test('山札は16枚で内訳が正しい', () => {
@@ -135,6 +144,8 @@ test('ランダム対戦20000回が必ず終了し、カードは常に16枚', (
     for (let n = 0; !g.result; n++) {
       assert.ok(n < 20);
       const p = g.players[g.turn]!;
+      drawIfNeeded(g, p.id);
+      if (g.result || g.players[g.turn] !== p || !p.alive) continue;
       const card = pickOne(p.hand);
       const targets = validTargets(g, p.id, card);
       const r = act(g, p.id, card, targets.length ? pickOne(targets) : undefined,
@@ -207,6 +218,8 @@ test('2・3・4人の自動対戦を各1000ゲーム：必ず勝者が決まり�
           assert.ok(step < 20);
           const p = g.players[g.turn]!;
           assert.ok(p.alive);
+          drawIfNeeded(g, p.id);
+          if (g.result || !p.alive) continue;
           const card = pickOne(p.hand);
           assert.ok(declare(g, p.id, { card, version: g.version }).ok);
           const targets = validTargets(g, p.id, card);
@@ -234,4 +247,15 @@ test('演出用の結果と脱落者が記録される', () => {
   const lose = setup(3, 8, 2);
   act(lose, 'a', 3, 'b');
   assert.deepEqual([lose.last?.outcome, lose.last?.outIds], ['duel', ['a']]);
+});
+test('山札を引くまでカードは出せない。大臣は引いた時点で脱落し、内容が公開される', () => {
+  const g = createGame(seats, { first: 0, deck: [1, 1, 5, 1, 7, 1] });
+  assert.equal(g.players[A]!.hand.length, 1);
+  assert.equal(viewFor(g, 'b').hasDrawn, false);
+  assert.equal(declare(g, 'a', { card: 7, version: g.version }).ok, false);
+  assert.equal(draw(g, 'b', g.version).ok, false);
+  assert.ok(draw(g, 'a', g.version).ok);
+  assert.equal(draw(g, 'a', g.version).ok, false);
+  assert.deepEqual([g.last?.outcome, g.last?.bust, g.last?.outIds], ['minister', [7, 5], ['a']]);
+  assert.deepEqual(g.result?.winnerIds, ['b']);
 });

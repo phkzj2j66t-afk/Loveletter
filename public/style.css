@@ -84,3 +84,8 @@ button[aria-pressed="true"] { outline:3px solid var(--accent); }
   .t-top { grid-area:top; } .t-board { grid-area:board; } .t-hand { grid-area:hand; } .t-foot { grid-area:foot; }
   .t-hand.pinned { position:static; border-top:0; }
 }
+.card.deck { justify-content:center; align-items:center; color:#fff; border:3px solid #fff; outline:3px solid var(--accent); background:repeating-linear-gradient(45deg, var(--accent) 0 10px, #b13d55 10px 20px); }
+.card.deck b, .card.deck small { background:#0006; border-radius:8px; padding:2px 8px; }
+.t-hand .card.deck { align-self:stretch; min-height:110px; }
+.pair { display:flex; justify-content:center; gap:16px; text-align:center; }
+.pair .art { width:clamp(90px, 28vw, 140px); }

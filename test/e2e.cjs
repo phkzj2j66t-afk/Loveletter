@@ -56,6 +56,7 @@ const fs = require('node:fs');
       if (await page.$('.sheet')) {
         return tap('#commit');
       }
+      if (await tap('#draw')) return true;
       if (await page.$('#stage-choose')) {
         const targets = page.locator('#stage-choose .targets button');
         const n = await targets.count();
@@ -83,6 +84,7 @@ const fs = require('node:fs');
       for (const page of pages) {
         try {
           if (await page.$('#challenge')) await shot(page, 'challenge');
+          if (await page.$('#bust')) await shot(page, 'bust');
           if (await page.$('#next')) { await shot(page, 'round'); rounds++; }
           if (await act(page)) lastAction = Date.now();
         } catch (e) {

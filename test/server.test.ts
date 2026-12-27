@@ -47,7 +47,7 @@ test('2人が同じ部屋に入り、開始すると各自の手札だけが届�
   const views = [last(sa, 'game:view'), last(sb, 'game:view')];
   assert.equal(views[0].version, views[1].version);
   // 配札直後に大臣で決着した場合は、脱落者の手札が空になる
-  if (!views[0].result) assert.deepEqual(views.map((v) => v.yourHand.length).sort(), [1, 2]);
+  assert.deepEqual(views.map((v) => v.yourHand.length), [1, 1]);
   assert.ok(views.every((v) => v.players.every((p: object) => !('hand' in p))));
   s.stop();
 });
@@ -114,7 +114,9 @@ test('指名された側が応答しなければ、時間切れで自動的に�
     await wait(50);
     const views = [sa, sb].map((x) => x.got.filter((m) => m.event === 'game:view').at(-1)!.data);
     const [actor, other] = views[0].turnPlayerId === a.playerId ? [a, b] : [b, a];
-    const v = actor === a ? views[0] : views[1];
+    await s.post('draw', { playerId: actor.playerId, version: views[0].version });
+    await wait(50);
+    const v = (actor === a ? sa : sb).got.filter((m) => m.event === 'game:view').at(-1)!.data;
     const card = v.yourHand.find((c: number) => [1, 2, 3, 6].includes(c));
     if (v.result || card === undefined) continue;
     await s.post('declare', { playerId: actor.playerId, card, version: v.version });

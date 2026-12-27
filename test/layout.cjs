@@ -35,8 +35,8 @@ const SIZES = { 'phone-small': [375, 548], phone: [390, 664], tablet: [810, 1080
     await pages[0].tap('#start:not([disabled])');
     for (const p of pages) await p.waitForSelector('#turn');
     let actor;
-    for (const p of pages) if (await p.$('button.card:not([disabled])')) actor = p;
-    assert.ok(actor, '最初の手番がありません（大臣で脱落した場合は再実行してください）');
+    for (const p of pages) if (await p.$('#draw')) actor = p;
+    assert.ok(actor, '最初の手番がありません');
 
     /** 対象の要素が画面内にあり、ほかの要素に隠れていないこと */
     const reachable = async (page, sel) => {
@@ -58,6 +58,9 @@ const SIZES = { 'phone-small': [375, 548], phone: [390, 664], tablet: [810, 1080
         await actor.screenshot({ path: `${shots}/L-${name}-${size}.png` });
       }
     };
+    await check('draw', ['#open-cards', '#draw']);
+    await actor.tap('#draw');
+    await actor.waitForSelector('button.card:not([disabled]) >> nth=1'); // 大臣で脱落した場合は再実行
     await check('table', ['#open-cards', '#open-log', 'button.card']);
     await actor.tap('#open-cards');
     await check('cards', ['#close-info']);

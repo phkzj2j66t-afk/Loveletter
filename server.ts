@@ -5,7 +5,7 @@ import { networkInterfaces } from 'node:os';
 import { randomInt, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { newMatch, award, MAX_PLAYERS, type Match } from './shared/match.ts';
-import { createGame, declare, choose, respond, viewFor, type Game, type PlayResult } from './shared/rules.ts';
+import { createGame, declare, draw, choose, respond, viewFor, type Game, type PlayResult } from './shared/rules.ts';
 
 type Member = {
   id: string; name: string; stream: ServerResponse | null; timer: NodeJS.Timeout | null;
@@ -199,6 +199,10 @@ export function createApp(opts: { graceMs?: number; idleMs?: number; responseMs?
         version: game.version + 1,
         note: `前のラウンドは${names}の勝ち`,
       });
+    } else if (path === '/api/draw') {
+      if (!room.game) return ng('開始していません');
+      const result = draw(room.game, me.id, body.version);
+      if (!result.ok) return ng(result.error);
     } else if (path === '/api/declare') {
       if (!room.game) return ng('開始していません');
       const result = declare(room.game, me.id, { card: body.card, version: body.version });
