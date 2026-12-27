@@ -22,6 +22,8 @@ let seenPlay = 0; // 確認済みの結果
 let shownPlay = 0; // 発表を始めた結果
 let revealAt = 0; // 結果を明かす時刻
 let stageVersion = 0;
+let info: 'cards' | 'log' | null = null;
+let infoVersion = 0;
 let respondBy = 0; // 指名された側の持ち時間の終わり
 const SUSPENSE_MS = new URLSearchParams(location.search).has('fast') ? 100 : 2000; // fast は自動テスト用
 let busy = false;
@@ -83,6 +85,7 @@ function reset() {
   room = view = pick = reveal = null;
   seenPlay = shownPlay = stageVersion = seenReveal = 0;
   resetFx();
+  closeInfo();
   render();
 }
 
@@ -208,37 +211,80 @@ const offline = (id: string) => room!.players.some((p) => p.id === id && !p.conn
 
 function table(v: ClientView) {
   const mine = v.turnPlayerId === me && !v.result && !v.pending;
-  return [
-    h('div', {}, `第${v.match.round}ラウンド`),
-    h('div', { class: 'turn', id: 'turn' }, v.result ? '終了' : v.turnPlayerId === me ? 'あなたの手番です' : `${nameOf(v.turnPlayerId)}さんの手番です`),
-    v.pending && !v.pending.targetId && stage(v),
-    h('div', {}, `山札の残り ${v.deckCount}枚`),
-    ...v.players.map((p) =>
-      h('div', { class: 'panel' },
-        h('b', {}, p.name + (p.id === me ? '（あなた）' : '')),
-        ` ${p.alive ? (p.protected ? '僧侶で保護中' : '参加中') : '脱落'}　`,
-        h('span', { class: 'turn' }, hearts(v, p.id)),
-        offline(p.id) && h('div', { class: 'turn' }, '⚠ 接続が切れています。戻るのを待っています'),
-        h('div', { class: 'discards' }, '捨て札：', p.discards.length === 0 && 'なし',
-          ...p.discards.map((d) => h('span', { class: 'mini' }, picture(d), label(d)))),
-      )),
-    v.last && !v.pending && h('div', { class: 'panel field', id: 'field' },
-      picture(v.last.card),
-      h('div', {},
-        h('div', {}, `場（${v.last.actorId === me ? 'あなた' : nameOf(v.last.actorId)}）`),
-        h('b', {}, label(v.last.card)),
-        h('div', { class: 'turn' }, verdict(v).title))),
-    h('h2', {}, 'あなたの手札'),
-    h('div', { class: 'hand' },
-      ...v.yourHand.map((c) =>
-        h('button', { class: 'card', 'data-card': c, disabled: !mine, onclick: () => { pick = { card: c }; render(); } },
-          picture(c),
+  const myTurn = v.turnPlayerId === me && !v.result;
+  return h('div', { class: 'table' },
+    h('div', { class: 't-top' },
+      h('div', { class: 'info' }, `第${v.match.round}ラウンド　山札の残り ${v.deckCount}枚`),
+      h('div', { class: myTurn ? 'turnbar mine' : 'turnbar', id: 'turn' }, v.result ? '終了' : myTurn ? 'あなたの手番です' : `${nameOf(v.turnPlayerId)}さんの手番です`),
+      v.pending && !v.pending.targetId && stage(v)),
+    h('div', { class: 't-board' },
+      ...v.players.map((p) =>
+        h('div', { class: `panel player${p.id === v.turnPlayerId && !v.result ? ' active' : ''}${p.alive ? '' : ' out'}` },
+          h('b', {}, p.name + (p.id === me ? '（あなた）' : '')),
+          ` ${p.alive ? (p.protected ? '僧侶で保護中' : '参加中') : '脱落'}　`,
+          h('span', { class: 'turn' }, hearts(v, p.id)),
+          offline(p.id) && h('div', { class: 'turn' }, '⚠ 接続が切れています。戻るのを待っています'),
+          discards(p.discards))),
+      v.last && !v.pending && h('div', { class: 'panel field', id: 'field' },
+        picture(v.last.card),
+        h('div', {},
+          h('div', {}, `場（${v.last.actorId === me ? 'あなた' : nameOf(v.last.actorId)}）`),
+          h('b', {}, label(v.last.card)),
+          h('div', { class: 'turn' }, verdict(v).title)))),
+    // 対象を選んでいる間は固定しない（選択肢を隠さないため）
+    h('div', { class: v.pending ? 't-hand' : 't-hand pinned' },
+      h('div', { class: 'hand' },
+        ...v.yourHand.map((c) =>
+          h('button', { class: 'card', 'data-card': c, disabled: !mine, onclick: () => { pick = { card: c }; render(); } },
+            picture(c),
+            h('b', {}, label(c)),
+            h('small', {}, CARDS[c].text))))),
+    h('div', { class: 't-foot' }, !v.result && leaveButton()),
+  );
+}
+
+const discards = (cards: Card[]) =>
+  h('div', { class: 'discards' }, '捨て札：', cards.length === 0 && 'なし',
+    ...cards.map((d) => h('span', { class: 'mini' }, picture(d), label(d))));
+
+/** いつでも開ける画面。ゲーム中の表示とは別に重ねる */
+function closeInfo() {
+  info = null;
+  document.querySelector('#info')?.remove();
+}
+
+function openInfo(kind: 'cards' | 'log') {
+  closeInfo();
+  info = kind;
+  const used = view?.players.flatMap((p) => p.discards) ?? [];
+  const body = kind === 'cards'
+    ? (Object.keys(CARDS).map(Number) as Card[]).map((c) =>
+      h('div', { class: 'panel entry' },
+        picture(c),
+        h('div', {},
           h('b', {}, label(c)),
-          h('small', {}, CARDS[c].text)))),
-    h('h2', {}, '行動の記録'),
-    h('div', { class: 'panel log' }, ...[...v.log].reverse().map((line) => h('div', {}, line))),
-    !v.result && leaveButton(),
-  ];
+          h('div', {}, view ? `捨て札に ${used.filter((d) => d === c).length} / ${CARDS[c].count}枚` : `${CARDS[c].count}枚`),
+          h('small', {}, CARDS[c].text))))
+    : [
+      ...(view?.players.map((p) => h('div', { class: 'panel' }, h('b', {}, p.name), discards(p.discards))) ?? []),
+      h('div', { class: 'panel' }, ...[...(view?.log ?? [])].reverse().map((line) => h('div', {}, line))),
+    ];
+  const el = sheet(
+    h('h2', {}, kind === 'cards' ? 'カード一覧' : '行動の記録'),
+    ...body,
+    h('button', { class: 'primary', id: 'close-info', onclick: closeInfo }, '閉じる'),
+  );
+  el.id = 'info';
+  document.body.append(el);
+}
+
+/** 結果を伏せている間は、記録から結果が分からないようにボタンを出さない */
+function toolbar(hidden: boolean) {
+  document.querySelector('#tools')?.remove();
+  if (hidden) return closeInfo();
+  document.body.append(h('nav', { id: 'tools' },
+    h('button', { id: 'open-cards', onclick: () => openInfo('cards') }, 'カード一覧'),
+    !!view && h('button', { id: 'open-log', onclick: () => openInfo('log') }, '記録')));
 }
 
 function sheet(...children: (Node | string | null | false)[]) {
@@ -413,11 +459,22 @@ function resultSheet(v: ClientView) {
 const show = (items: unknown[]) => app.replaceChildren(...items.filter((x): x is HTMLElement => x instanceof HTMLElement));
 
 function render() {
-  if (!room) return void show(home());
-  if (!view) return void show(lobby(room));
+  if (!room) {
+    document.querySelector('#tools')?.remove();
+    closeInfo();
+    return void show(home());
+  }
+  if (!view) {
+    toolbar(false);
+    return void show(lobby(room));
+  }
   const unseen = view.last && view.last.seq > seenPlay;
   const overlay = view.pending?.targetId ? challengeSheet(view) : unseen ? playedSheet(view) : reveal ? revealSheet(reveal) : view.result ? resultSheet(view) : pick && !view.pending ? commitSheet(view, pick.card) : null;
-  show([...table(view), overlay]);
+  show([table(view), overlay]);
+  toolbar(!!overlay?.classList.contains('solid'));
+  // 開いている一覧は、状況が進んだときだけ作り直す
+  if (info && infoVersion !== view.version) openInfo(info);
+  infoVersion = view.version;
   // 演出は、該当する画面が出たときに一度だけ
   if (!view.pending?.targetId && unseen) {
     if (Date.now() >= revealAt) {
