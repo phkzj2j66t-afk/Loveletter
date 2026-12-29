@@ -16,7 +16,7 @@ const drawIfNeeded = (g: Game, id: string) => {
   const p = g.players[g.turn]!;
   if (!g.result && p.id === id && p.hand.length === 1) assert.ok(draw(g, id, g.version).ok);
 };
-const act = (g: Game, id: string, card: Card, targetId?: string, guess?: Card) => {
+const act = (g: Game, id: string, card: Card, targetId?: string, guess?: number) => {
   drawIfNeeded(g, id);
   return play(g, id, { card, targetId, guess, version: g.version });
 };

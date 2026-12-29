@@ -1,6 +1,6 @@
 /** 複数ラウンドの勝利トークン管理 */
-export const MAX_PLAYERS = 4;
-export const TOKENS_TO_WIN: Record<number, number> = { 2: 7, 3: 5, 4: 4 };
+export const MAX_PLAYERS = 5;
+export const TOKENS_TO_WIN: Record<number, number> = { 2: 7, 3: 5, 4: 4, 5: 3 };
 
 export type Match = {
   tokens: Record<string, number>; target: number; round: number;

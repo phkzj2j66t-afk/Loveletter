@@ -13,7 +13,7 @@ type Member = {
   reveal: { seq: number; ownerId: string; card: number } | null;
 };
 type Room = {
-  code: string; members: Member[]; game: Game | null; match: Match | null;
+  code: string; members: Member[]; expansion: boolean; game: Game | null; match: Match | null;
   idle: NodeJS.Timeout | null;
   response: { timer: NodeJS.Timeout; deadline: number; version: number } | null;
 };
@@ -40,7 +40,7 @@ export function createApp(opts: { graceMs?: number; idleMs?: number; responseMs?
 
   const sendRoom = (room: Room, m: Member) =>
     send(m, 'room:state', {
-      code: room.code, hostId: room.members[0]!.id, started: !!room.game,
+      code: room.code, hostId: room.members[0]!.id, started: !!room.game, expansion: room.expansion,
       players: room.members.map(({ id, name, stream }) => ({ id, name, connected: !!stream })),
     });
 
@@ -154,7 +154,7 @@ export function createApp(opts: { graceMs?: number; idleMs?: number; responseMs?
       let code: string;
       do code = String(randomInt(10000)).padStart(4, '0');
       while (rooms.has(code));
-      const room: Room = { code, members: [], game: null, match: null, idle: null, response: null };
+      const room: Room = { code, members: [], expansion: false, game: null, match: null, idle: null, response: null };
       rooms.set(code, room);
       return ok(addMember(room, name));
     }
@@ -178,11 +178,15 @@ export function createApp(opts: { graceMs?: number; idleMs?: number; responseMs?
       leave(room, me);
       return ok();
     }
-    if (path === '/api/start') {
+    if (path === '/api/option') {
+      if (room.members[0] !== me) return ng('設定できるのは部屋の作成者です');
+      if (room.game) return ng('対戦中は変更できません');
+      room.expansion = body.expansion === true;
+    } else if (path === '/api/start') {
       if (room.members[0] !== me) return ng('開始できるのは部屋の作成者です');
       if (room.game) return ng('すでに開始しています');
       if (room.members.length < 2) return ng('2人そろうと開始できます');
-      room.game = createGame(room.members);
+      room.game = createGame(room.members, { expansion: room.expansion });
       room.match = newMatch(room.members.map((x) => x.id));
       watch(room);
     } else if (path === '/api/next') {
@@ -195,6 +199,7 @@ export function createApp(opts: { graceMs?: number; idleMs?: number; responseMs?
       for (const x of room.members) x.reveal = null;
       // 前のラウンドの勝者から始める。版番号は通して増やす
       room.game = createGame(room.members, {
+        expansion: room.expansion,
         first: room.members.findIndex((x) => x.id === winners[0]),
         version: game.version + 1,
         note: `前のラウンドは${names}の勝ち`,

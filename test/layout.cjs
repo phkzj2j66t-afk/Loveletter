@@ -1,4 +1,4 @@
-// 画面サイズごとの表示確認（4人）。要 playwright。 使い方: node test/layout.cjs
+// 画面サイズごとの表示確認（5人・拡張あり）。要 playwright。 使い方: node test/layout.cjs
 const { chromium } = require('playwright');
 const { spawn } = require('node:child_process');
 const assert = require('node:assert/strict');
@@ -19,7 +19,7 @@ const SIZES = { 'phone-small': [375, 548], phone: [390, 664], tablet: [810, 1080
   const browser = await chromium.launch();
   try {
     const pages = [];
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < 5; i++) {
       const page = await (await browser.newContext({ viewport: { width: 390, height: 664 }, hasTouch: true })).newPage();
       await page.goto(`http://localhost:${PORT}/?fast`);
       pages.push(page);
@@ -28,10 +28,12 @@ const SIZES = { 'phone-small': [375, 548], phone: [390, 664], tablet: [810, 1080
     await pages[0].tap('#create');
     const code = await pages[0].textContent('#roomcode');
     for (const [i, g] of pages.slice(1).entries()) {
-      await g.fill('#name', ['たろう', 'みお', 'けん'][i]);
+      await g.fill('#name', ['たろう', 'みお', 'けん', 'あい'][i]);
       await g.fill('#code', code);
       await g.tap('#join');
     }
+    await pages[0].tap('#expansion');
+    await pages[0].waitForSelector('#expansion[aria-pressed="true"]');
     await pages[0].tap('#start:not([disabled])');
     for (const p of pages) await p.waitForSelector('#turn');
     let actor;

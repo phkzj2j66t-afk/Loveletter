@@ -38,6 +38,7 @@ button[aria-pressed="true"] { outline:3px solid var(--accent); }
 .choice { font-size:20px; font-weight:700; text-align:center; margin:8px 0; }
 .waiting { color:var(--accent); animation:pulse 1.2s ease-in-out infinite; text-align:center; }
 @keyframes pulse { 50% { opacity:.3; } }
+.blink { display:inline-block; animation:pulse 1s ease-in-out infinite; }
 /* 演出 */
 .fx { position:fixed; inset:0; z-index:3; pointer-events:none; overflow:hidden; display:flex; align-items:center; justify-content:center; animation:fx-flash 2.4s forwards; }
 .fx.good { --tone:#c8871a; --wash:#ffd86655; }

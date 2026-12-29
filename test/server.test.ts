@@ -83,16 +83,32 @@ test('ロビーで切断した参加者は、しばらくすると外れる', as
   assert.equal(sa.got.filter((m) => m.event === 'room:state').at(-1)!.data.players.length, 1);
   s.stop();
 });
-test('4人まで入れる。満員・対戦中・存在しない部屋は理由を返す', async () => {
+test('5人まで入れる。満員・対戦中・存在しない部屋は理由を返す', async () => {
   const s = await boot(5000);
   const a = (await s.post('create', { name: 'A' })).data;
-  for (const name of ['A', 'C', 'D']) assert.equal((await s.post('join', { code: a.code, name })).status, 200);
+  for (const name of ['A', 'C', 'D', 'F']) assert.equal((await s.post('join', { code: a.code, name })).status, 200);
   assert.match((await s.post('join', { code: a.code, name: 'E' })).data.message, /満員/);
   await s.post('start', { playerId: a.playerId });
   assert.match((await s.post('join', { code: a.code, name: 'E' })).data.message, /対戦中/);
   const none = a.code === '0000' ? '0001' : '0000';
   assert.match((await s.post('join', { code: none, name: 'E' })).data.message, /ありません/);
   assert.equal((await s.post('next', { playerId: a.playerId })).status, 400);
+  s.stop();
+});
+test('拡張の切替は作成者だけ。開始すると17枚になる', async () => {
+  const s = await boot(5000);
+  const a = (await s.post('create', { name: 'A' })).data;
+  const b = (await s.post('join', { code: a.code, name: 'B' })).data;
+  assert.equal((await s.post('option', { playerId: b.playerId, expansion: true })).status, 400);
+  assert.equal((await s.post('option', { playerId: a.playerId, expansion: true })).status, 200);
+  const sa = await s.listen(a.playerId);
+  await s.post('start', { playerId: a.playerId });
+  await wait(200);
+  const v = sa.got.filter((m) => m.event === 'game:view').at(-1)!.data;
+  assert.equal(v.expansion, true);
+  assert.equal(v.deckCount, 17 - 3);
+  assert.equal((await s.post('option', { playerId: a.playerId, expansion: false })).status, 400);
+  sa.close();
   s.stop();
 });
 test('公開対象外のファイルは返さない', async () => {

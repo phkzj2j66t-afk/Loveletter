@@ -7,7 +7,8 @@ const fs = require('node:fs');
 
 (async () => {
   const players = Number(process.argv[2] ?? 2);
-  const PORT = 3110 + players;
+  const expansion = process.argv[3] === 'ex';
+  const PORT = 3110 + players + (process.argv[3] === 'ex' ? 10 : 0);
   const shots = path.join(__dirname, '..', 'screenshots');
   fs.mkdirSync(shots, { recursive: true });
   const server = spawn('node', [path.join(__dirname, '..', 'server.ts')], { env: { ...process.env, PORT } });
@@ -32,11 +33,15 @@ const fs = require('node:fs');
     await host.tap('#create');
     const code = await host.textContent('#roomcode');
     for (const [i, g] of guests.entries()) {
-      await g.fill('#name', ['たろう', 'みお', 'けん'][i]);
+      await g.fill('#name', ['たろう', 'みお', 'けん', 'あい'][i]);
       await g.fill('#code', code);
       await g.tap('#join');
     }
     await host.waitForSelector(`.member >> nth=${players - 1}`);
+    if (expansion) {
+      await host.tap('#expansion');
+      await host.waitForSelector('#expansion[aria-pressed="true"]');
+    }
     await host.tap('#start');
 
     const shot = async (page, name) => { if (!fs.existsSync(`${shots}/${players}-${name}.png`)) await page.screenshot({ path: `${shots}/${players}-${name}.png` }); };
@@ -62,7 +67,7 @@ const fs = require('node:fs');
         const n = await targets.count();
         if (n) await targets.nth(Math.floor(Math.random() * n)).tap({ timeout: 2000 });
         const guesses = page.locator('[data-guess]');
-        if (await guesses.count()) await guesses.nth(Math.floor(Math.random() * 7)).tap({ timeout: 2000 });
+        if (await guesses.count()) await guesses.nth(Math.floor(Math.random() * await guesses.count())).tap({ timeout: 2000 });
         await shot(page, 'choose');
         return tap('#confirm:not([disabled])');
       }
@@ -70,7 +75,7 @@ const fs = require('node:fs');
       if (!cards.length) return false;
       const values = await Promise.all(cards.map((c) => c.getAttribute('data-card')));
       let i = Math.floor(Math.random() * cards.length);
-      if (values[i] === '8') i = 1 - i;
+      if (values.length > 1 && values[i] === '8') i = 1 - i;
       await cards[i].tap({ timeout: 2000 });
       return true;
     };
@@ -109,7 +114,7 @@ const fs = require('node:fs');
     for (const page of pages) await page.waitForSelector('#roomcode');
     assert.ok(reloaded, '再接続を確認できていません');
     assert.deepEqual(errors, []);
-    console.log(`OK: ${players}人でゲーム終了まで（${rounds + 1}ラウンド）、再読み込み後の復帰も確認`);
+    console.log(`OK: ${players}人${expansion ? '・拡張あり' : ''}でゲーム終了まで（${rounds + 1}ラウンド）、再読み込み後の復帰も確認`);
   } finally {
     await browser.close();
     server.kill();

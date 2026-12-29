@@ -1,12 +1,12 @@
-import { CARDS, type Card } from '../shared/cards.ts';
+import { CARDS, countOf, deckCards, forcedCard, guessValues, valueLabel, type Card } from '../shared/cards.ts';
 import type { View } from '../shared/rules.ts';
 import { art } from './art.ts';
 import { playFx, resetFx, type Tone } from './fx.ts';
 import { MAX_PLAYERS, TOKENS_TO_WIN, type Match } from '../shared/match.ts';
 
 type ClientView = View & { responseRemainingMs: number | null; match: Match };
-type RoomState = { code: string; hostId: string; started: boolean; players: { id: string; name: string; connected: boolean }[] };
-type Pick = { card: Card; targetId?: string; guess?: Card };
+type RoomState = { code: string; hostId: string; started: boolean; expansion: boolean; players: { id: string; name: string; connected: boolean }[] };
+type Pick = { card: Card; targetId?: string; guess?: number };
 
 const app = document.querySelector<HTMLElement>('#app')!;
 const notice = document.querySelector<HTMLElement>('#notice')!;
@@ -197,6 +197,10 @@ function lobby(r: RoomState) {
       p.name + (p.id === r.hostId ? '（作成者）' : ''), !p.connected && ' ⚠ 接続が切れています')),
     n >= 2 && h('p', {}, `${n}人の場合、勝ち数が${TOKENS_TO_WIN[n]}になった人がゲームの勝ちです`),
     r.hostId === me
+      ? h('button', { class: 'sub', id: 'expansion', 'aria-pressed': String(r.expansion), onclick: () => post('option', { expansion: !r.expansion }) },
+        `拡張カード：${r.expansion ? 'あり' : 'なし'}（タップで切替）`)
+      : h('p', {}, `拡張カード：${r.expansion ? 'あり' : 'なし'}`),
+    r.hostId === me
       ? h('button', { class: 'primary', id: 'start', disabled: n < 2, onclick: () => post('start') }, '開始する')
       : h('p', {}, '作成者の開始を待っています'),
     leaveButton(),
@@ -204,7 +208,7 @@ function lobby(r: RoomState) {
 }
 
 const nameOf = (id: string) => view!.players.find((p) => p.id === id)?.name ?? '';
-const label = (c: Card) => `${c} ${CARDS[c].name}`;
+const label = (c: Card) => `${CARDS[c].value} ${CARDS[c].name}`;
 const picture = (c: Card) => art(c, CARDS[c].name);
 
 const hearts = (v: ClientView, id: string) => `勝ち数 ${v.match.tokens[id]}/${v.match.target}`;
@@ -217,9 +221,11 @@ function table(v: ClientView) {
   return h('div', { class: 'table' },
     h('div', { class: 't-top' },
       h('div', { class: 'info' }, `第${v.match.round}ラウンド　山札の残り ${v.deckCount}枚`),
-      h('div', { class: myTurn ? 'turnbar mine' : 'turnbar', id: 'turn' }, v.result ? '終了'
-        : myTurn ? (canDraw ? 'あなたの手番です。山札から引いてください' : 'あなたの手番です')
-        : `${nameOf(v.turnPlayerId)}さんの手番です（${v.hasDrawn ? 'カードを引いて考えています…' : '山札から引くのを待っています'}）`),
+      h('div', { class: myTurn ? 'turnbar mine' : 'turnbar', id: 'turn' }, ...(v.result ? ['終了']
+        : myTurn ? [canDraw ? 'あなたの手番です。山札から引いてください' : 'あなたの手番です']
+        : [`${nameOf(v.turnPlayerId)}さんの手番です`, v.hasDrawn
+          ? h('span', { class: 'blink' }, '（カードを引いて考えています…）')
+          : '（山札から引くのを待っています）'])),
       v.pending && !v.pending.targetId && stage(v)),
     h('div', { class: 't-board' },
       ...v.players.map((p) =>
@@ -237,9 +243,10 @@ function table(v: ClientView) {
           h('div', { class: 'turn' }, verdict(v).title)))),
     // 対象を選んでいる間は固定しない（選択肢を隠さないため）
     h('div', { class: v.pending ? 't-hand' : 't-hand pinned' },
+      mine && !!forcedCard(v.yourHand) && h('div', { class: 'turn', id: 'forced' }, '手札の合計が12以上なので、女侯爵を出します'),
       h('div', { class: 'hand' },
         ...v.yourHand.map((c) =>
-          h('button', { class: 'card', 'data-card': c, disabled: !mine, onclick: () => { pick = { card: c }; render(); } },
+          h('button', { class: 'card', 'data-card': c, disabled: !mine || (!!forcedCard(v.yourHand) && c !== forcedCard(v.yourHand)), onclick: () => { pick = { card: c }; render(); } },
             picture(c),
             h('b', {}, label(c)),
             h('small', {}, CARDS[c].text))),
@@ -264,13 +271,14 @@ function openInfo(kind: 'cards' | 'log') {
   closeInfo();
   info = kind;
   const used = view?.players.flatMap((p) => p.discards) ?? [];
+  const expansion = view?.expansion ?? room?.expansion ?? false;
   const body = kind === 'cards'
-    ? (Object.keys(CARDS).map(Number) as Card[]).map((c) =>
+    ? deckCards(expansion).map((c) =>
       h('div', { class: 'panel entry' },
         picture(c),
         h('div', {},
           h('b', {}, label(c)),
-          h('div', {}, view ? `捨て札に ${used.filter((d) => d === c).length} / ${CARDS[c].count}枚` : `${CARDS[c].count}枚`),
+          h('div', {}, view ? `捨て札に ${used.filter((d) => d === c).length} / ${countOf(c, expansion)}枚` : `${countOf(c, expansion)}枚`),
           h('small', {}, CARDS[c].text))))
     : [
       ...(view?.players.map((p) => h('div', { class: 'panel' }, h('b', {}, p.name), discards(p.discards))) ?? []),
@@ -330,25 +338,25 @@ function stage(v: ClientView) {
   }
   const p = (pick ??= { card });
   // サーバー側 validTargets と同じ条件（最終判定はサーバー）
-  const targets = needsChoice(card) ? v.players.filter((t) => t.alive && (t.id === me ? card === 5 : !t.protected)) : [];
+  const targets = needsChoice(card) ? v.players.filter((t) => t.alive && (t.id === me ? CARDS[card].target === 'any' : !t.protected)) : [];
   if (targets.length === 1) p.targetId = targets[0]!.id;
   const needGuess = card === 1 && targets.length > 0;
-  const ready = (targets.length === 0 || !!p.targetId) && (!needGuess || !!p.guess);
+  const ready = (targets.length === 0 || !!p.targetId) && (!needGuess || p.guess !== undefined);
   return h('div', { class: 'panel stage', id: 'stage-choose' }, ...head,
     needsChoice(card) && targets.length === 0 && h('p', {}, '対象がいないため、効果はありません'),
     targets.length > 0 && h('div', {}, '対象'),
     h('div', { class: 'chips targets' }, ...targets.map((t) =>
       chip(t.id === me ? '自分' : t.name, p.targetId === t.id, () => { p.targetId = t.id; render(); }))),
     needGuess && h('div', {}, '相手の手札を宣言'),
-    needGuess && h('div', { class: 'chips' }, ...([2, 3, 4, 5, 6, 7, 8] as Card[]).map((c) =>
-      chip(label(c), p.guess === c, () => { p.guess = c; render(); }, { 'data-guess': c }))),
+    needGuess && h('div', { class: 'chips' }, ...guessValues(v.expansion).map((c) =>
+      chip(valueLabel(c, v.expansion), p.guess === c, () => { p.guess = c; render(); }, { 'data-guess': c }))),
     h('button', { class: 'primary', id: 'confirm', disabled: !ready,
       onclick: () => post('play', { card, targetId: p.targetId, guess: p.guess, version: v.version }) },
       needsChoice(card) && targets.length > 0 ? 'これで決定' : '効果を使う'),
   );
 }
 
-const needsChoice = (card: Card) => [1, 2, 3, 5, 6].includes(card);
+const needsChoice = (card: Card) => !!CARDS[card].target;
 
 function revealSheet(r: { seq: number; ownerId: string; card: Card }) {
   return sheet(
@@ -359,9 +367,6 @@ function revealSheet(r: { seq: number; ownerId: string; card: Card }) {
   );
 }
 
-const RESPONSE_LABEL: Partial<Record<Card, string>> = {
-  1: '受けて立つ', 2: '手札を見せる', 3: '勝負する！', 5: '手札を捨てる', 6: '手札を交換する',
-};
 const secondsLeft = () => `残り ${Math.max(0, Math.ceil((respondBy - Date.now()) / 1000))}秒`;
 // 秒数の表示だけを更新する（画面全体は描き直さない）
 window.setInterval(() => {
@@ -377,11 +382,11 @@ function challengeSheet(v: View) {
     h('h2', { id: 'challenge' }, targeted ? `${nameOf(actorId)}さんがあなたを指名しました！` : actorId === me ? `${nameOf(targetId!)}さんを指名しました` : `${nameOf(actorId)}さんが${nameOf(targetId!)}さんを指名しました`),
     h('div', { class: 'big' }, picture(card)),
     h('p', { class: 'choice' }, CARDS[card].name),
-    !!guess && h('p', { class: 'choice' }, `宣言：「${CARDS[guess].name}」`),
+    guess !== undefined && h('p', { class: 'choice' }, `宣言：「${valueLabel(guess, v.expansion)}」`),
     targeted && h('p', {}, `あなたの手札：${v.yourHand.map(label).join('、')}`),
     h('p', { class: 'choice', id: 'countdown' }, secondsLeft()),
     targeted
-      ? h('button', { class: 'primary', id: 'respond', onclick: () => { reveal = null; post('respond', { version: v.version }); } }, RESPONSE_LABEL[card]!)
+      ? h('button', { class: 'primary', id: 'respond', onclick: () => { reveal = null; post('respond', { version: v.version }); } }, CARDS[card].respond!)
       : h('p', { class: 'waiting' }, `${nameOf(targetId!)}さんの応答を待っています…`),
   );
 }
@@ -434,10 +439,10 @@ function playedSheet(v: View) {
     last.bust
       ? h('div', { id: 'bust' },
         h('div', { class: 'pair' }, ...last.bust.map((b) => h('div', {}, picture(b), h('b', {}, label(b))))),
-        h('p', { class: 'choice' }, `大臣：合計 ${last.bust[0] + last.bust[1]}（12以上）`))
+        h('p', { class: 'choice' }, `大臣：合計 ${CARDS[last.bust[0]].value + CARDS[last.bust[1]].value}（12以上）`))
       : h('div', { class: 'big' }, picture(last.card)),
     !!last.targetId && h('p', { class: 'choice' }, `対象：${who(last.targetId)}`),
-    !!last.guess && h('p', { class: 'choice' }, `宣言：「${CARDS[last.guess].name}」`),
+    last.guess !== undefined && h('p', { class: 'choice' }, `宣言：「${valueLabel(last.guess, v.expansion)}」`),
     !open && h('p', { class: 'waiting code' }, '…'),
     open && h('h2', {}, '結果'),
     open && h('p', { class: 'verdict' }, verdict(v).title),
